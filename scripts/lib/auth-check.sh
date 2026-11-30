@@ -67,38 +67,229 @@ _agy_find_python3() {
   return 1
 }
 
-# Strip full-line `//` JSONC comments and collapse newlines to spaces, ending
-# with a single trailing newline so BSD `sed` always processes the line.
-_agy_json_flatten_file() {
+# Depth-aware pure-POSIX awk JSON object inspector for comment-stripped JSON on stdin.
+# Emits one TAB-separated line of whitelisted enum/boolean fields only (never arbitrary
+# file text or secrets):
+#   <gw_url>\t<gw_disabled>\t<model_provider>\t<prev_auth>\t<has_token>\t<has_wif>\t<auth_method>\t<ent><cons><leg>
+# Only inspects depth-1 (top-level) keys and depth-2 keys directly inside top-level
+# "gateway" (skipping nested objects/arrays at depth >= 3) and rejects malformed/unclosed
+# or non-object JSON just like Python's json.loads().
+_agy_posix_inspect_json() {
+  awk '
+    function trim_lower(s) {
+      sub(/^[ \t\r\n]+/, "", s)
+      sub(/[ \t\r\n]+$/, "", s)
+      return tolower(s)
+    }
+    function record_val(vtype, vval,   v) {
+      if (depth == 1) {
+        if (k1 == "gateway") {
+          gw_url = 0; gw_disabled = 0; in_gw = (vtype == "{") ? 1 : 0
+        } else if (k1 == "token") {
+          has_token = 0; in_tok = (vtype == "{") ? 1 : 0
+        } else if (k1 == "modelProvider") {
+          if (vtype == "str") {
+            v = trim_lower(vval)
+            model_provider = (v == "") ? "none" : ((v == "gemini") ? "gemini" : "other")
+          } else {
+            model_provider = "none"
+          }
+        } else if (k1 == "previousAuthMethod") {
+          if (vtype == "str") {
+            v = trim_lower(vval)
+            if (v == "") prev_auth = "none"
+            else if (v == "gcp" || v == "wif" || v == "consumer") prev_auth = v
+            else prev_auth = "other"
+          } else {
+            prev_auth = "none"
+          }
+        } else if (k1 == "auth_method") {
+          if (vtype == "str") {
+            v = trim_lower(vval)
+            if (v == "") auth_method = "none"
+            else if (v == "gcp" || v == "wif" || v == "consumer") auth_method = v
+            else auth_method = "other"
+          } else {
+            auth_method = "none"
+          }
+        } else if (k1 == "wif_provider") {
+          has_wif = (vtype == "str" && trim_lower(vval) != "") ? 1 : 0
+        } else if (k1 == "enterpriseOnboardingComplete") {
+          ent = (vtype == "lit" && vval == "true") ? 1 : 0
+        } else if (k1 == "consumerOnboardingComplete") {
+          cons = (vtype == "lit" && vval == "true") ? 1 : 0
+        } else if (k1 == "onboardingComplete") {
+          leg = (vtype == "lit" && vval == "true") ? 1 : 0
+        }
+      } else if (depth == 2 && in_gw) {
+        if (k2 == "url") {
+          gw_url = (vtype == "str" && trim_lower(vval) != "") ? 1 : 0
+        } else if (k2 == "enabled") {
+          gw_disabled = (vtype == "lit" && vval == "false") ? 1 : 0
+        }
+      }
+    }
+    BEGIN {
+      src = ""
+      gw_url = 0; gw_disabled = 0; model_provider = "none"; prev_auth = "none"
+      has_token = 0; has_wif = 0; auth_method = "none"; ent = 0; cons = 0; leg = 0
+      in_gw = 0; in_tok = 0; k1 = ""; k2 = ""
+      saw_root = 0; depth = 0; err = 0
+    }
+    { src = src $0 "\n" }
+    END {
+      pos = 1; len = length(src)
+      while (pos <= len && !err) {
+        ch = substr(src, pos, 1)
+        if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n") { pos++; continue }
+        tok_type = ""; tok_val = ""
+        if (ch == "{" || ch == "}" || ch == "[" || ch == "]" || ch == ":" || ch == ",") {
+          tok_type = ch; tok_val = ch; pos++
+        } else if (ch == "\"") {
+          pos++; s = ""; closed = 0
+          while (pos <= len) {
+            c = substr(src, pos, 1)
+            if (c == "\"") { pos++; closed = 1; break }
+            if (c == "\\") {
+              pos++
+              if (pos > len) { err = 1; break }
+              ec = substr(src, pos, 1)
+              if (ec == "\"" || ec == "\\" || ec == "/") s = s ec
+              else if (ec == "t") s = s "\t"
+              else if (ec == "n") s = s "\n"
+              else if (ec == "r") s = s "\r"
+              else if (ec == "b" || ec == "f") s = s " "
+              else if (ec == "u") {
+                if (pos + 4 > len) { err = 1; break }
+                hx = substr(src, pos + 1, 4)
+                if (hx !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) { err = 1; break }
+                s = s "\\u" hx
+                pos += 4
+              } else { err = 1; break }
+              pos++; continue
+            }
+            s = s c; pos++
+          }
+          if (!closed) { err = 1; break }
+          tok_type = "str"; tok_val = s
+        } else {
+          start = pos
+          while (pos <= len) {
+            c = substr(src, pos, 1)
+            if (c == " " || c == "\t" || c == "\r" || c == "\n" || c == "," || c == "}" || c == "]" || c == ":" || c == "{" || c == "[" || c == "\"") break
+            pos++
+          }
+          lit = substr(src, start, pos - start)
+          if (lit == "true" || lit == "false" || lit == "null" || lit ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) {
+            tok_type = "lit"; tok_val = lit
+          } else {
+            err = 1; break
+          }
+        }
+
+        if (depth == 0) {
+          if (!saw_root && tok_type == "{") {
+            saw_root = 1; depth = 1; ctype[1] = "obj"; st[1] = "key_or_end"
+          } else {
+            err = 1; break
+          }
+          continue
+        }
+
+        cur_t = ctype[depth]; cur_s = st[depth]
+        if (cur_t == "obj") {
+          if (cur_s == "key_or_end") {
+            if (tok_type == "}") {
+              if (depth == 2) { in_gw = 0; in_tok = 0 }
+              depth--
+            } else if (tok_type == "str") {
+              if (depth == 1) k1 = tok_val
+              else if (depth == 2) {
+                if (in_tok) has_token = 1
+                if (in_gw) k2 = tok_val
+              }
+              st[depth] = "colon"
+            } else { err = 1; break }
+          } else if (cur_s == "key") {
+            if (tok_type == "str") {
+              if (depth == 1) k1 = tok_val
+              else if (depth == 2) {
+                if (in_tok) has_token = 1
+                if (in_gw) k2 = tok_val
+              }
+              st[depth] = "colon"
+            } else { err = 1; break }
+          } else if (cur_s == "colon") {
+            if (tok_type == ":") st[depth] = "val"
+            else { err = 1; break }
+          } else if (cur_s == "val") {
+            if (tok_type == "{") {
+              record_val("{", "")
+              st[depth] = "comma_or_end"
+              depth++; ctype[depth] = "obj"; st[depth] = "key_or_end"
+            } else if (tok_type == "[") {
+              record_val("[", "")
+              st[depth] = "comma_or_end"
+              depth++; ctype[depth] = "arr"; st[depth] = "val_or_end"
+            } else if (tok_type == "str" || tok_type == "lit") {
+              record_val(tok_type, tok_val)
+              st[depth] = "comma_or_end"
+            } else { err = 1; break }
+          } else if (cur_s == "comma_or_end") {
+            if (tok_type == ",") st[depth] = "key"
+            else if (tok_type == "}") {
+              if (depth == 2) { in_gw = 0; in_tok = 0 }
+              depth--
+            } else { err = 1; break }
+          }
+        } else {
+          if (cur_s == "val_or_end" && tok_type == "]") {
+            depth--
+          } else if (cur_s == "val_or_end" || cur_s == "val") {
+            if (tok_type == "{") {
+              st[depth] = "comma_or_end"
+              depth++; ctype[depth] = "obj"; st[depth] = "key_or_end"
+            } else if (tok_type == "[") {
+              st[depth] = "comma_or_end"
+              depth++; ctype[depth] = "arr"; st[depth] = "val_or_end"
+            } else if (tok_type == "str" || tok_type == "lit") {
+              st[depth] = "comma_or_end"
+            } else { err = 1; break }
+          } else if (cur_s == "comma_or_end") {
+            if (tok_type == ",") st[depth] = "val"
+            else if (tok_type == "]") depth--
+            else { err = 1; break }
+          }
+        }
+      }
+      if (!err && saw_root && depth == 0) {
+        printf "%d\t%d\t%s\t%s\t%d\t%d\t%s\t%d%d%d\n", \
+          gw_url, gw_disabled, model_provider, prev_auth, has_token, has_wif, auth_method, ent, cons, leg
+      } else {
+        printf "0\t0\tnone\tnone\t0\t0\tnone\t000\n"
+      }
+    }
+  '
+}
+
+_agy_posix_inspect_file() {
   local f="${1:-}"
-  [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] || return 1
-  sed '/^[[:space:]]*\/\//d' "$f" 2>/dev/null | tr '\r\n' '  '
-  printf '\n'
+  if [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ]; then
+    sed '/^[[:space:]]*\/\//d' "$f" 2>/dev/null | _agy_posix_inspect_json
+  else
+    printf '0\t0\tnone\tnone\t0\t0\tnone\t000\n'
+  fi
 }
 
-_agy_json_flatten_str() {
-  printf '%s\n' "${1:-}" | sed '/^[[:space:]]*\/\//d' | tr '\r\n' '  '
-  printf '\n'
-}
-
-# Extract the body of a `"gateway": { ... }` object from flattened JSON on stdin.
-_agy_extract_gateway_block() {
-  sed -n 's/.*"gateway"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p'
-}
-
-# Extract a trimmed, ASCII-lowercased JSON string field value from flattened JSON on stdin.
-_agy_json_str_field() {
-  local key="$1" val=""
-  val="$(sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-  val="${val#"${val%%[![:space:]]*}"}"
-  val="${val%"${val##*[![:space:]]}"}"
-  printf '%s' "$val" | tr '[:upper:]' '[:lower:]'
+_agy_posix_inspect_str() {
+  printf '%s\n' "${1:-}" | sed '/^[[:space:]]*\/\//d' | _agy_posix_inspect_json
 }
 
 # Pure-POSIX fallback for agy_detect_auth_route() when no Python 3 interpreter is
-# on PATH (e.g. minimal containers or Windows Git Bash without Python). Mirrors the
-# exact precedence of the Python detector without printing or storing token secrets
-# and without using `grep -q` in pipelines (avoiding SIGPIPE under `set -o pipefail`).
+# on PATH (e.g. minimal environments or Windows Git Bash without Python). Uses
+# _agy_posix_inspect_json() to inspect top-level keys and top-level `gateway`
+# fields accurately (ignoring nested keys and rejecting malformed JSON) without
+# ever storing or emitting token secrets.
 _agy_detect_auth_route_posix() {
   local custom_settings="${1:-}" gw_env="${2:-}" app_dir="${3:-}" cfg_dir="${4:-}"
 
@@ -126,20 +317,19 @@ _agy_detect_auth_route_posix() {
     done
   fi
 
-  local mdm_gw_disabled=0 mdm_gw_blk=""
+  local mdm_gw_disabled=0 mdm_gw_url=0 row=""
   if [ -n "$mdm_path" ]; then
-    mdm_gw_blk="$(_agy_json_flatten_file "$mdm_path" | _agy_extract_gateway_block || true)"
-    if printf '%s\n' "$mdm_gw_blk" | grep -E '"enabled"[[:space:]]*:[[:space:]]*false([^[:alnum:]_]|$)' >/dev/null 2>&1; then
-      mdm_gw_disabled=1
-    fi
-    if [ "$mdm_gw_disabled" -eq 0 ] \
-       && printf '%s\n' "$mdm_gw_blk" | grep -E '"url"[[:space:]]*:[[:space:]]*"[[:space:]]*[^"[:space:]]' >/dev/null 2>&1; then
+    row="$(_agy_posix_inspect_file "$mdm_path" || true)"
+    IFS=$'\t' read -r mdm_gw_url mdm_gw_disabled _ <<EOF
+$row
+EOF
+    if [ "${mdm_gw_disabled:-0}" -eq 0 ] && [ "${mdm_gw_url:-0}" -eq 1 ]; then
       printf 'gateway\thigh\tadmin_settings\n'
       return 0
     fi
   fi
 
-  if [ "$mdm_gw_disabled" -eq 0 ]; then
+  if [ "${mdm_gw_disabled:-0}" -eq 0 ]; then
     local gw_trim="$gw_env"
     gw_trim="${gw_trim#"${gw_trim%%[![:space:]]*}"}"
     if [ -n "$gw_trim" ]; then
@@ -147,10 +337,12 @@ _agy_detect_auth_route_posix() {
       return 0
     fi
     if [ -n "$cfg_dir" ] && [ -f "$cfg_dir/config.json" ] && [ -r "$cfg_dir/config.json" ]; then
-      local cfg_gw_blk=""
-      cfg_gw_blk="$(_agy_json_flatten_file "$cfg_dir/config.json" | _agy_extract_gateway_block || true)"
-      if ! printf '%s\n' "$cfg_gw_blk" | grep -E '"enabled"[[:space:]]*:[[:space:]]*false([^[:alnum:]_]|$)' >/dev/null 2>&1 \
-         && printf '%s\n' "$cfg_gw_blk" | grep -E '"url"[[:space:]]*:[[:space:]]*"[[:space:]]*[^"[:space:]]' >/dev/null 2>&1; then
+      local cfg_gw_url=0 cfg_gw_disabled=0
+      row="$(_agy_posix_inspect_file "$cfg_dir/config.json" || true)"
+      IFS=$'\t' read -r cfg_gw_url cfg_gw_disabled _ <<EOF
+$row
+EOF
+      if [ "${cfg_gw_disabled:-0}" -eq 0 ] && [ "${cfg_gw_url:-0}" -eq 1 ]; then
         printf 'gateway\thigh\tuser_config\n'
         return 0
       fi
@@ -164,25 +356,34 @@ _agy_detect_auth_route_posix() {
   fi
 
   # (c) Direct Gemini API key (`modelProvider == "gemini"` from --settings or settings.json)
-  local cs="$custom_settings" cs_provider="" set_provider="" eff_provider="" eff_src=""
+  local cs="$custom_settings" cs_provider="none" set_provider="none" eff_provider="none" eff_src=""
   cs="${cs#"${cs%%[![:space:]]*}"}"
   cs="${cs%"${cs##*[![:space:]]}"}"
   if [ -n "$cs" ]; then
+    row=""
     case "$cs" in
       '{'*)
-        cs_provider="$(_agy_json_flatten_str "$cs" | _agy_json_str_field "modelProvider" || true)" ;;
+        row="$(_agy_posix_inspect_str "$cs" || true)" ;;
       *)
         if ! _agy_is_unsafe_path "$cs" && [ -f "$cs" ] && [ -r "$cs" ]; then
-          cs_provider="$(_agy_json_flatten_file "$cs" | _agy_json_str_field "modelProvider" || true)"
+          row="$(_agy_posix_inspect_file "$cs" || true)"
         fi ;;
     esac
+    if [ -n "$row" ]; then
+      IFS=$'\t' read -r _ _ cs_provider _ <<EOF
+$row
+EOF
+    fi
   fi
-  if [ -n "$cs_provider" ]; then
+  if [ "${cs_provider:-none}" != "none" ]; then
     eff_provider="$cs_provider"
     eff_src="--settings"
   elif [ -n "$app_dir" ] && [ -f "$app_dir/settings.json" ] && [ -r "$app_dir/settings.json" ]; then
-    set_provider="$(_agy_json_flatten_file "$app_dir/settings.json" | _agy_json_str_field "modelProvider" || true)"
-    if [ -n "$set_provider" ]; then
+    row="$(_agy_posix_inspect_file "$app_dir/settings.json" || true)"
+    IFS=$'\t' read -r _ _ set_provider _ <<EOF
+$row
+EOF
+    if [ "${set_provider:-none}" != "none" ]; then
       eff_provider="$set_provider"
       eff_src="settings.json"
     fi
@@ -192,65 +393,73 @@ _agy_detect_auth_route_posix() {
     return 0
   fi
 
-  # Read onboarding previousAuthMethod once (non-secret; used for conflict check & OS keyring fallback)
-  local onb_path="" prev_auth=""
+  # Read cache/onboarding.json once (used for conflict check on file tokens & OS keyring fallback)
+  local onb_path="" prev_auth="none" onb_flags="000" has_onb=0
   if [ -n "$app_dir" ]; then
     onb_path="$app_dir/cache/onboarding.json"
     if [ -f "$onb_path" ] && [ -r "$onb_path" ]; then
-      prev_auth="$(_agy_json_flatten_file "$onb_path" | _agy_json_str_field "previousAuthMethod" || true)"
+      row="$(_agy_posix_inspect_file "$onb_path" || true)"
+      IFS=$'\t' read -r _ _ _ prev_auth _ _ _ onb_flags <<EOF
+$row
+EOF
+      if [ "${prev_auth:-none}" != "none" ] || [ "${onb_flags:-000}" != "000" ]; then
+        has_onb=1
+      fi
     fi
   fi
 
   # (d) File token (`~/.gemini/antigravity-cli/antigravity-oauth-token`)
-  # Pipe directly into grep boolean tests so token contents never enter shell vars or stdout/stderr.
-  local tok_path="" has_file_token=0
+  # _agy_posix_inspect_file emits only whitelisted enum/boolean flags (never token secrets).
+  local tok_path="" has_file_token=0 tok_has_wif=0 tok_auth_method="none"
   if [ -n "$app_dir" ]; then
     tok_path="$app_dir/antigravity-oauth-token"
-    if [ -f "$tok_path" ] && [ -r "$tok_path" ] \
-       && _agy_json_flatten_file "$tok_path" | grep -E '"token"[[:space:]]*:[[:space:]]*[{][[:space:]]*"' >/dev/null 2>&1; then
-      has_file_token=1
-      if _agy_json_flatten_file "$tok_path" | grep -E '"wif_provider"[[:space:]]*:[[:space:]]*"[[:space:]]*[^"[:space:]]' >/dev/null 2>&1 \
-         || _agy_json_flatten_file "$tok_path" | grep -Ei '"auth_method"[[:space:]]*:[[:space:]]*"[[:space:]]*wif[[:space:]]*"' >/dev/null 2>&1; then
-        printf 'wif\thigh\toauth_token_file\n'
-        return 0
-      fi
-      if _agy_json_flatten_file "$tok_path" | grep -Ei '"auth_method"[[:space:]]*:[[:space:]]*"[[:space:]]*gcp[[:space:]]*"' >/dev/null 2>&1; then
-        printf 'gcp\thigh\toauth_token_file\n'
-        return 0
-      fi
-      if _agy_json_flatten_file "$tok_path" | grep -Ei '"auth_method"[[:space:]]*:[[:space:]]*"[[:space:]]*consumer[[:space:]]*"' >/dev/null 2>&1; then
-        if [ "$prev_auth" = "gcp" ] || [ "$prev_auth" = "wif" ]; then
-          printf 'unknown_oauth\tlow\toauth_token_file_conflict\n'
+    if [ -f "$tok_path" ] && [ -r "$tok_path" ]; then
+      row="$(_agy_posix_inspect_file "$tok_path" || true)"
+      IFS=$'\t' read -r _ _ _ _ has_file_token tok_has_wif tok_auth_method _ <<EOF
+$row
+EOF
+      if [ "${has_file_token:-0}" -eq 1 ]; then
+        if [ "${tok_has_wif:-0}" -eq 1 ] || [ "${tok_auth_method:-none}" = "wif" ]; then
+          printf 'wif\thigh\toauth_token_file\n'
           return 0
         fi
-        printf 'consumer\thigh\toauth_token_file\n'
-        return 0
+        if [ "${tok_auth_method:-none}" = "gcp" ]; then
+          printf 'gcp\thigh\toauth_token_file\n'
+          return 0
+        fi
+        if [ "${tok_auth_method:-none}" = "consumer" ]; then
+          if [ "${prev_auth:-none}" = "gcp" ] || [ "${prev_auth:-none}" = "wif" ]; then
+            printf 'unknown_oauth\tlow\toauth_token_file_conflict\n'
+            return 0
+          fi
+          printf 'consumer\thigh\toauth_token_file\n'
+          return 0
+        fi
       fi
     fi
   fi
 
   # (e) OS Keyring fallback via cache/onboarding.json (plus cli.log tie-breaker on mixed history)
-  if [ -n "$onb_path" ] && [ -f "$onb_path" ] && [ -r "$onb_path" ]; then
-    if [ "$prev_auth" = "gcp" ]; then
+  if [ "$has_onb" -eq 1 ]; then
+    if [ "${prev_auth:-none}" = "gcp" ]; then
       printf 'gcp\thigh\tonboarding.json\n'
       return 0
     fi
-    if [ "$prev_auth" = "wif" ]; then
+    if [ "${prev_auth:-none}" = "wif" ]; then
       printf 'wif\thigh\tonboarding.json\n'
       return 0
     fi
 
-    local onb_flat="" ent=0 cons=0 leg=0 file_only_host=0
-    onb_flat="$(_agy_json_flatten_file "$onb_path" || true)"
-    if printf '%s\n' "$onb_flat" | grep -E '"enterpriseOnboardingComplete"[[:space:]]*:[[:space:]]*true([^[:alnum:]_]|$)' >/dev/null 2>&1; then
-      ent=1
-    fi
-    if printf '%s\n' "$onb_flat" | grep -E '"consumerOnboardingComplete"[[:space:]]*:[[:space:]]*true([^[:alnum:]_]|$)' >/dev/null 2>&1; then
-      cons=1
-    fi
-    if printf '%s\n' "$onb_flat" | grep -E '"onboardingComplete"[[:space:]]*:[[:space:]]*true([^[:alnum:]_]|$)' >/dev/null 2>&1; then
-      leg=1
-    fi
+    local ent=0 cons=0 leg=0 file_only_host=0
+    case "${onb_flags:-000}" in
+      1??) ent=1 ;;
+    esac
+    case "${onb_flags:-000}" in
+      ?1?) cons=1 ;;
+    esac
+    case "${onb_flags:-000}" in
+      ??1) leg=1 ;;
+    esac
     if [ -e "$app_dir/cache/antigravity-keyring-unavailable" ] \
        || agy_env_truthy "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}"; then
       file_only_host=1
@@ -261,9 +470,9 @@ _agy_detect_auth_route_posix() {
       return 0
     fi
 
-    if [ "$prev_auth" = "consumer" ] \
-       || { { [ "$cons" -eq 1 ] || [ "$leg" -eq 1 ]; } && [ "$ent" -eq 0 ] && [ -z "$prev_auth" ]; }; then
-      if [ "$file_only_host" -eq 1 ] && [ "$has_file_token" -eq 0 ]; then
+    if [ "${prev_auth:-none}" = "consumer" ] \
+       || { { [ "$cons" -eq 1 ] || [ "$leg" -eq 1 ]; } && [ "$ent" -eq 0 ] && [ "${prev_auth:-none}" = "none" ]; }; then
+      if [ "$file_only_host" -eq 1 ] && [ "${has_file_token:-0}" -eq 0 ]; then
         printf 'unknown\tnone\tfile_storage_no_token\n'
         return 0
       fi
@@ -271,8 +480,8 @@ _agy_detect_auth_route_posix() {
       return 0
     fi
 
-    if { [ "$cons" -eq 1 ] || [ "$leg" -eq 1 ]; } && [ "$ent" -eq 1 ] && [ -z "$prev_auth" ]; then
-      if [ "$file_only_host" -eq 1 ] && [ "$has_file_token" -eq 0 ]; then
+    if { [ "$cons" -eq 1 ] || [ "$leg" -eq 1 ]; } && [ "$ent" -eq 1 ] && [ "${prev_auth:-none}" = "none" ]; then
+      if [ "$file_only_host" -eq 1 ] && [ "${has_file_token:-0}" -eq 0 ]; then
         printf 'unknown\tnone\tfile_storage_no_token\n'
         return 0
       fi
@@ -293,7 +502,7 @@ _agy_detect_auth_route_posix() {
     fi
   fi
 
-  if [ "$has_file_token" -eq 1 ]; then
+  if [ "${has_file_token:-0}" -eq 1 ]; then
     printf 'unknown_oauth\tlow\toauth_token_file\n'
     return 0
   fi

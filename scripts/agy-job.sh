@@ -226,7 +226,8 @@ case "$cmd" in
     [ $# -ge 1 ] || die "start needs delegate args, e.g.  start --tier pro \"task\""
     [ -x "$DELEGATE" ] || die "delegate not executable: $DELEGATE"
     # Synchronous pre-flight Consumer OAuth ToS §6 guard before creating a job dir or
-    # backgrounding (skips --print-command / -h / --help; mirrors agy-delegate options).
+    # backgrounding (skips --print-command / -h / --help; mirrors scripts/agy-delegate.sh's
+    # option table and is pinned in lockstep against it by tests/run-tests.sh).
     job_settings="" job_model="" job_print_cmd=0 _prev_opt=""
     for _arg in "$@"; do
       if [ -n "$_prev_opt" ]; then

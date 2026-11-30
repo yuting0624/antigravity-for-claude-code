@@ -722,6 +722,8 @@ outer_timeout_secs() {
   echo $(( secs + pad ))
 }
 
+# Keep this option table in sync with scripts/agy-job.sh `start)` pre-flight option
+# scanner and hooks/validate-delegate-bash.sh DELEGATE_*_OPTS (pinned by tests/run-tests.sh).
 while [ $# -gt 0 ]; do
   case "$1" in
     -t|--tier)          need "$#" "$1"; TIER="$2"; TIER_EXPLICIT=1; shift 2 ;;

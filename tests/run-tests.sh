@@ -4084,6 +4084,25 @@ r="$(PATH="$NOPY_BIN" detect_route "$AH_GKEY" '{"modelProvider":"other"}')"
 check "no-python fallback: --settings modelProvider=other overrides settings.json -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
 r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '\\server\share\settings.json')"
 check "no-python fallback: UNC --settings path skipped -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+# Depth-aware JSON nesting & malformed JSON parity in pure-POSIX awk fallback
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '{"nested":{"modelProvider":"gemini"}}')"
+check "no-python fallback: nested modelProvider=gemini does NOT bypass consumer -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '{"modelProvider":"other","nested":{"modelProvider":"gemini"}}')"
+check "no-python fallback: top-level modelProvider=other beats nested gemini -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '{"modelProvider":"gemini"')"
+check "no-python fallback: malformed unclosed --settings JSON ignored -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+printf '{"gateway":{"headers":{"x":"1"},"url":"https://gw.example","enabled":false}}\n' > "$TMP/ah-mdm-nested-off.json"
+r="$(PATH="$NOPY_BIN" AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-nested-off.json" detect_route "$AH_CONS")"
+check "no-python fallback: nested object inside gateway does NOT hide enabled=false -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+printf '{"gateway":{"url":"https://gw.example","headers":{"enabled":false}}}\n' > "$TMP/ah-mdm-nested-on.json"
+r="$(PATH="$NOPY_BIN" AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-nested-on.json" detect_route "$AH_CONS")"
+check "no-python fallback: nested headers.enabled=false does NOT disable gateway -> gateway/high" 0 0 "$(printf 'gateway\thigh\tadmin_settings')" "$r"
+AH_SPOOF="$TMP/ah-spoof"; mkdir -p "$AH_SPOOF/.gemini/antigravity-cli"
+printf '{"token":{"access_token":"secret \\"auth_method\\":\\"gcp\\""},"auth_method":"consumer"}\n' \
+  > "$AH_SPOOF/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_SPOOF")"
+check "no-python fallback: escaped string inside token does NOT spoof gcp -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
 r="$(PATH="$NOPY_BIN" detect_route "$AH_ONB_CONS")"
 check "no-python fallback: OS-keyring consumer-only onboarding.json -> consumer/high" 0 0 "$(printf 'consumer\thigh\tonboarding.json')" "$r"
 r="$(PATH="$NOPY_BIN" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true detect_route "$AH_ONB_CONS")"
@@ -4153,29 +4172,110 @@ wait_job_rc() { # $1 = job dir
   done
   return 1
 }
+check_job_id() { # $1 = label, $2 = rc, $3 = jid, $4 = reg dir
+  if [ "$2" -eq 0 ] && [[ "$3" =~ ^[0-9]{8}-[0-9]{6}-[0-9]+-[0-9]+$ ]] && [ -d "$4/$3" ]; then
+    echo "ok: $1"; PASS=$((PASS+1))
+  else
+    echo "FAIL: $1 (rc=$2, jid='$3', dir_exists=$([ -d "$4/$3" ] && echo 1 || echo 0))"; FAIL=$((FAIL+1))
+  fi
+}
+
+# Lockstep parity: every option handled by scripts/agy-delegate.sh must be handled in scripts/agy-job.sh start's pre-flight scanner
+opt_parity="$(ROOT="$ROOT" python3 - <<'PY'
+import os, re
+
+def parse_case_arms(path, start_pat, end_pat):
+    src = open(path, encoding="utf-8").read()
+    m = re.search(start_pat + r"(.*?)" + end_pat, src, re.S)
+    assert m, f"section not found in {path}"
+    arms = []
+    cur_toks = None
+    cur_body = []
+    for line in m.group(1).splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if cur_toks is None:
+            am = re.match(r'^([A-Za-z0-9_.*=|-]+)\)\s*(.*)$', s)
+            if am:
+                cur_toks = [t for t in am.group(1).split("|") if t and t not in ("*", "-*")]
+                rest = am.group(2)
+                cur_body = [rest]
+                if ";;" in rest:
+                    arms.append((cur_toks, " ".join(cur_body)))
+                    cur_toks, cur_body = None, []
+        else:
+            cur_body.append(s)
+            if ";;" in s:
+                arms.append((cur_toks, " ".join(cur_body)))
+                cur_toks, cur_body = None, []
+    return arms
+
+del_arms = parse_case_arms(
+    os.path.join(os.environ["ROOT"], "scripts", "agy-delegate.sh"),
+    r'while \[ \$# -gt 0 \]; do\s+case "\$1" in',
+    r'\n\s*esac\s*\ndone',
+)
+job_arms = parse_case_arms(
+    os.path.join(os.environ["ROOT"], "scripts", "agy-job.sh"),
+    r'case "\$_arg" in',
+    r'\n\s*esac\s*\n\s*done',
+)
+
+del_val, del_other = set(), set()
+for toks, body in del_arms:
+    if "shift 2" in body:
+        del_val.update(toks)
+    else:
+        del_other.update(toks)
+
+job_val, job_other = set(), set()
+for toks, body in job_arms:
+    if "_prev_opt=" in body:
+        job_val.update(toks)
+    else:
+        job_other.update(toks)
+
+assert del_val and del_other, "failed to parse agy-delegate options"
+missing_val = sorted(del_val - job_val)
+missing_other = sorted(del_other - (job_val | job_other))
+assert not missing_val, f"value-taking options in agy-delegate missing from agy-job: {missing_val}"
+assert not missing_other, f"options in agy-delegate missing from agy-job: {missing_other}"
+print("PARITY_OK")
+PY
+)"
+check "agy-job start pre-flight option scanner stays in lockstep with agy-delegate.sh" 0 "$?" "PARITY_OK" "$opt_parity"
+
+# CLAUDE_PLUGIN_OPTION_USAGE_LOG captures CONSUMER_OAUTH_BLOCKED from both agy-job start and agy-handoff
+JOB_ULOG="$TMP/job-opt-usage.log"; rm -f "$JOB_ULOG"
+ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" CLAUDE_PLUGIN_OPTION_USAGE_LOG="$JOB_ULOG" "$JOB" start "blocked" >/dev/null 2>&1; rc=$?
+check "agy-job start writes CONSUMER_OAUTH_BLOCKED to CLAUDE_PLUGIN_OPTION_USAGE_LOG" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$(cat "$JOB_ULOG" 2>/dev/null)"
+HO_ULOG="$TMP/ho-opt-usage.log"; rm -f "$HO_ULOG"
+HOME="$AH_CONS" CLAUDE_PLUGIN_OPTION_USAGE_LOG="$HO_ULOG" "$HANDOFF" --dir "$HREPO" --verify "$TMP/vfy.sh" "do x" >/dev/null 2>&1; rc=$?
+check "agy-handoff writes CONSUMER_OAUTH_BLOCKED to CLAUDE_PLUGIN_OPTION_USAGE_LOG" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$(cat "$HO_ULOG" 2>/dev/null)"
 
 jid1=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start --tier flash "allow override" 2>/dev/null); rc=$?
-check "agy-job start succeeds under AGY_ALLOW_CONSUMER_OAUTH=1" 0 "$rc" "-" "$jid1"
+check_job_id "agy-job start succeeds under AGY_ALLOW_CONSUMER_OAUTH=1 (valid job ID + dir)" "$rc" "$jid1" "$JOB_OAUTH_REG"
 wait_job_rc "$JOB_OAUTH_REG/$jid1"
 check "agy-job start (AGY_ALLOW_CONSUMER_OAUTH=1) completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid1/rc" 2>/dev/null)"
 
 jid2=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$JOB" start --tier flash "allow adc" 2>/dev/null); rc=$?
-check "agy-job start succeeds under AGY_ADC_AUTH=true" 0 "$rc" "-" "$jid2"
+check_job_id "agy-job start succeeds under AGY_ADC_AUTH=true (valid job ID + dir)" "$rc" "$jid2" "$JOB_OAUTH_REG"
 wait_job_rc "$JOB_OAUTH_REG/$jid2"
 check "agy-job start (AGY_ADC_AUTH=true) completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid2/rc" 2>/dev/null)"
 
 jid3=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings '{"modelProvider":"gemini"}' "allow settings space" 2>/dev/null); rc=$?
-check "agy-job start succeeds with --settings <json> modelProvider=gemini" 0 "$rc" "-" "$jid3"
+check_job_id "agy-job start succeeds with --settings <json> modelProvider=gemini (valid job ID + dir)" "$rc" "$jid3" "$JOB_OAUTH_REG"
 wait_job_rc "$JOB_OAUTH_REG/$jid3"
 check "agy-job start (--settings space) completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid3/rc" 2>/dev/null)"
 
 jid4=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings='{"modelProvider":"gemini"}' "allow settings eq" 2>/dev/null); rc=$?
-check "agy-job start succeeds with --settings=<json> modelProvider=gemini" 0 "$rc" "-" "$jid4"
+check_job_id "agy-job start succeeds with --settings=<json> modelProvider=gemini (valid job ID + dir)" "$rc" "$jid4" "$JOB_OAUTH_REG"
 wait_job_rc "$JOB_OAUTH_REG/$jid4"
 check "agy-job start (--settings=) completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid4/rc" 2>/dev/null)"
 
 jid5=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" "$JOB" start --print-command "dry run" 2>/dev/null); rc=$?
-check "agy-job start --print-command skips Consumer OAuth guard" 0 "$rc" "-" "$jid5"
+check_job_id "agy-job start --print-command skips Consumer OAuth guard (valid job ID + dir)" "$rc" "$jid5" "$JOB_OAUTH_REG"
 wait_job_rc "$JOB_OAUTH_REG/$jid5"
 check "agy-job start --print-command completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid5/rc" 2>/dev/null)"
 
