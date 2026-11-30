@@ -231,6 +231,8 @@ HANDOFF_BOOL_OPTS = {
 DIR_OPTS = {"-d", "--dir", "--add-dir"}
 
 def is_windows_env():
+    # OSTYPE is a bash shell variable unless exported, so real hook invocations rely on
+    # os.name, sys.platform, and MSYSTEM; OSTYPE is checked to support explicit env overrides.
     if os.name == "nt":
         return True
     if sys.platform.lower().startswith(("win", "msys", "cygwin")):

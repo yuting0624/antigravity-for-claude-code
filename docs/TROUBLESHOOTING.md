@@ -16,11 +16,13 @@ Antigravity login** (Free, Google AI Pro / Ultra, or a **Google Workspace accoun
 in via `1. Google OAuth`**) is prohibited — even on a single personal machine with an
 unmodified `agy` binary — and can trigger automated HTTP 403 / account restrictions.
 
-Since **`v0.32.0`**, `agy-delegate` and `agy-handoff` inspect auth metadata without
-reading OS Keychain secrets and fail closed with **`exit 11`** (`AGY_SIGNAL
-CONSUMER_OAUTH_BLOCKED`) before invoking `agy` whenever high-confidence Consumer OAuth is
-detected. Runtime HTTP 403 `"violation of Terms of Service"` errors also classify as
-non-retryable **`exit 11`** (`TOS_BLOCKED`).
+Since **`v0.32.0`** (and **`v0.32.1`** for `agy-job start` and environments without
+`python3`), `agy-delegate`, `agy-handoff`, and `agy-job start` inspect auth metadata
+without reading OS Keychain secrets (probing `python3` / `python` / `py -3` with a
+pure-POSIX shell fallback) and fail closed synchronously with **`exit 11`** (`AGY_SIGNAL
+CONSUMER_OAUTH_BLOCKED`, creating no background job) before invoking `agy` whenever
+high-confidence Consumer OAuth is detected. Runtime HTTP 403 `"violation of Terms of Service"`
+errors also classify as non-retryable **`exit 11`** (`TOS_BLOCKED`).
 
 **Fix (pick any ToS-compliant route):**
 1. **Google Cloud project OAuth (Pay As You Go or Gemini Enterprise):**
@@ -240,7 +242,7 @@ command the task never needed.
 
 **Cause** (observed manually on Linux with `agy 1.5.9` by inspecting `antigravity-oauth-token` and CLI logs):
 - Choosing **`1. Google OAuth`** during interactive login stores a consumer OAuth token (`"auth_method": "consumer"` in `~/.gemini/antigravity-cli/antigravity-oauth-token`). Observed on `agy 1.5.9`, consumer OAuth ignores `settings.json`'s `"gcp"` block at runtime (it only pre-fills interactive GCP setup prompts), and Google Workspace accounts cannot subscribe to consumer Google One AI Pro / Ultra plans — so they resolve to Antigravity's starter quota regardless of Google Workspace Admin Console licenses (even Workspace AI add-ons do not unlock Gemini 4 on the consumer OAuth path).
-- Furthermore, driving `agy` from Claude Code under Consumer OAuth violates [Antigravity Additional Terms §6](https://antigravity.google/terms) (see the **`exit 11` section above**), so since `v0.32.0` `agy-delegate` and `agy-handoff` block Consumer OAuth by default (`exit 11`) instead of silently falling back on a starter consumer token. Direct access to primary `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, and `Gemini 4 Argon` — and ToS-compliant delegation — requires Google Cloud project auth, Vertex AI ADC, or a Gemini API key (`"modelProvider": "gemini"` + `GEMINI_API_KEY`).
+- Furthermore, driving `agy` from Claude Code under Consumer OAuth violates [Antigravity Additional Terms §6](https://antigravity.google/terms) (see the **`exit 11` section above**), so since `v0.32.0` (`v0.32.1` for `agy-job start`) `agy-delegate`, `agy-handoff`, and `agy-job start` block Consumer OAuth synchronously by default (`exit 11`) instead of silently falling back on a starter consumer token. Direct access to primary `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, and `Gemini 4 Argon` — and ToS-compliant delegation — requires Google Cloud project auth, Vertex AI ADC, or a Gemini API key (`"modelProvider": "gemini"` + `GEMINI_API_KEY`).
 
 **Fix** (pick either — no Google Workspace Admin Console change needed):
 1. **Persistent OAuth login bound to a Google Cloud project (no env vars needed):** run `agy` interactively, run `/logout`, and sign back in selecting **`2. Use a Google Cloud project`** → **`1. Continue with Google Cloud`** → **`2. Pay As You Go`** (bills Vertex AI usage directly to your Google Cloud project; no seat license required) or **`1. Subscriptions`** (if your account holds an active Google Cloud **Gemini Enterprise** license; legacy Gemini Code Assist Standard/Enterprise SKUs do not entitle Antigravity). Confirm your project ID and `global` location — this saves `"auth_method": "gcp"` in `antigravity-oauth-token`.

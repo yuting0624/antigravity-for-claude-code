@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Shared auth-route detection and Consumer OAuth ToS §6 guard helpers.
 #
-# Sourced by scripts/agy-delegate.sh, scripts/agy-handoff.sh, scripts/doctor.sh,
-# and hooks/check-agy.sh.
+# Sourced by scripts/agy-delegate.sh, scripts/agy-handoff.sh, scripts/agy-job.sh,
+# scripts/doctor.sh, and hooks/check-agy.sh.
 #
 # Design constraints:
 #   * Zero OS Keychain secret reads (never calls macOS `security -w`, never reads
 #     or prints token values or API keys).
-#   * Bash 3.2 + BSD userland portable (macOS /bin/bash 3.2.57).
+#   * Bash 3.2 + BSD userland portable (macOS /bin/bash 3.2.57); probes Python 3
+#     across `python3`, `python`, and `py -3`, with a pure-POSIX shell fallback
+#     when no Python 3 interpreter is on PATH.
 #   * Fail-closed ONLY on high-confidence Consumer OAuth (`consumer` + `high`);
 #     ambiguous (`unknown_oauth`) and fresh/unauthenticated (`unknown`) states
 #     never block.
@@ -26,6 +28,280 @@ agy_env_truthy() {
   esac
 }
 
+_agy_on_windows() {
+  case "${OSTYPE:-}" in msys*|cygwin*|win32*) return 0 ;; esac
+  if [ -n "${MSYSTEM:-}" ]; then return 0; fi
+  case "$(uname -s 2>/dev/null || true)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+  return 1
+}
+
+# True when $1 is a Windows UNC, Win32 device, or NT object path that must not
+# be passed to filesystem stat calls (prevents outbound SMB/NTLM lookups).
+_agy_is_unsafe_path() {
+  case "${1:-}" in
+    '\\'*|'\??'*|'/??'*) return 0 ;;
+    '///'*) return 1 ;;
+    '//'*) if _agy_on_windows; then return 0; fi ;;
+  esac
+  return 1
+}
+
+# Probe Python 3 across `python3`, `python` (verifying major >= 3), and `py -3`.
+# Prints the command on stdout and returns 0 when a working Python 3 is found.
+_agy_find_python3() {
+  if command -v python3 >/dev/null 2>&1 \
+     && python3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    printf 'python3\n'
+    return 0
+  fi
+  if command -v python >/dev/null 2>&1 \
+     && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    printf 'python\n'
+    return 0
+  fi
+  if command -v py >/dev/null 2>&1 \
+     && py -3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    printf 'py -3\n'
+    return 0
+  fi
+  return 1
+}
+
+# Strip full-line `//` JSONC comments and collapse newlines to spaces, ending
+# with a single trailing newline so BSD `sed` always processes the line.
+_agy_json_flatten_file() {
+  local f="${1:-}"
+  [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] || return 1
+  sed '/^[[:space:]]*\/\//d' "$f" 2>/dev/null | tr '\r\n' '  '
+  printf '\n'
+}
+
+_agy_json_flatten_str() {
+  printf '%s\n' "${1:-}" | sed '/^[[:space:]]*\/\//d' | tr '\r\n' '  '
+  printf '\n'
+}
+
+# Extract the body of a `"gateway": { ... }` object from flattened JSON on stdin.
+_agy_extract_gateway_block() {
+  sed -n 's/.*"gateway"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p'
+}
+
+# Extract a trimmed, ASCII-lowercased JSON string field value from flattened JSON on stdin.
+_agy_json_str_field() {
+  local key="$1" val=""
+  val="$(sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  printf '%s' "$val" | tr '[:upper:]' '[:lower:]'
+}
+
+# Pure-POSIX fallback for agy_detect_auth_route() when no Python 3 interpreter is
+# on PATH (e.g. minimal containers or Windows Git Bash without Python). Mirrors the
+# exact precedence of the Python detector without printing or storing token secrets
+# and without using `grep -q` in pipelines (avoiding SIGPIPE under `set -o pipefail`).
+_agy_detect_auth_route_posix() {
+  local custom_settings="${1:-}" gw_env="${2:-}" app_dir="${3:-}" cfg_dir="${4:-}"
+
+  # (a) Enterprise gateway (MDM admin_settings.json, env, or user config.json)
+  local mdm_path="" mdm_ov="" pd="" cand=""
+  if [ -n "${AGY_ADMIN_SETTINGS_PATH:-}" ]; then
+    mdm_ov="$AGY_ADMIN_SETTINGS_PATH"
+    mdm_ov="${mdm_ov#"${mdm_ov%%[![:space:]]*}"}"
+    mdm_ov="${mdm_ov%"${mdm_ov##*[![:space:]]}"}"
+    if [ -n "$mdm_ov" ] && ! _agy_is_unsafe_path "$mdm_ov" && [ -f "$mdm_ov" ] && [ -r "$mdm_ov" ]; then
+      mdm_path="$mdm_ov"
+    fi
+  else
+    pd="${ProgramData:-}"
+    pd="${pd#"${pd%%[![:space:]]*}"}"
+    pd="${pd%"${pd##*[![:space:]]}"}"
+    for cand in \
+      "/etc/antigravity/admin_settings.json" \
+      "/Library/Application Support/Antigravity/admin_settings.json" \
+      "${pd:+${pd}/Antigravity/admin_settings.json}"; do
+      if [ -n "$cand" ] && ! _agy_is_unsafe_path "$cand" && [ -f "$cand" ] && [ -r "$cand" ]; then
+        mdm_path="$cand"
+        break
+      fi
+    done
+  fi
+
+  local mdm_gw_disabled=0 mdm_gw_blk=""
+  if [ -n "$mdm_path" ]; then
+    mdm_gw_blk="$(_agy_json_flatten_file "$mdm_path" | _agy_extract_gateway_block || true)"
+    if printf '%s\n' "$mdm_gw_blk" | grep -E '"enabled"[[:space:]]*:[[:space:]]*false([^[:alnum:]_]|$)' >/dev/null 2>&1; then
+      mdm_gw_disabled=1
+    fi
+    if [ "$mdm_gw_disabled" -eq 0 ] \
+       && printf '%s\n' "$mdm_gw_blk" | grep -E '"url"[[:space:]]*:[[:space:]]*"[[:space:]]*[^"[:space:]]' >/dev/null 2>&1; then
+      printf 'gateway\thigh\tadmin_settings\n'
+      return 0
+    fi
+  fi
+
+  if [ "$mdm_gw_disabled" -eq 0 ]; then
+    local gw_trim="$gw_env"
+    gw_trim="${gw_trim#"${gw_trim%%[![:space:]]*}"}"
+    if [ -n "$gw_trim" ]; then
+      printf 'gateway\thigh\tenv\n'
+      return 0
+    fi
+    if [ -n "$cfg_dir" ] && [ -f "$cfg_dir/config.json" ] && [ -r "$cfg_dir/config.json" ]; then
+      local cfg_gw_blk=""
+      cfg_gw_blk="$(_agy_json_flatten_file "$cfg_dir/config.json" | _agy_extract_gateway_block || true)"
+      if ! printf '%s\n' "$cfg_gw_blk" | grep -E '"enabled"[[:space:]]*:[[:space:]]*false([^[:alnum:]_]|$)' >/dev/null 2>&1 \
+         && printf '%s\n' "$cfg_gw_blk" | grep -E '"url"[[:space:]]*:[[:space:]]*"[[:space:]]*[^"[:space:]]' >/dev/null 2>&1; then
+        printf 'gateway\thigh\tuser_config\n'
+        return 0
+      fi
+    fi
+  fi
+
+  # (b) Vertex AI Application Default Credentials
+  if agy_env_truthy "${AGY_ADC_AUTH:-}"; then
+    printf 'adc\thigh\tAGY_ADC_AUTH\n'
+    return 0
+  fi
+
+  # (c) Direct Gemini API key (`modelProvider == "gemini"` from --settings or settings.json)
+  local cs="$custom_settings" cs_provider="" set_provider="" eff_provider="" eff_src=""
+  cs="${cs#"${cs%%[![:space:]]*}"}"
+  cs="${cs%"${cs##*[![:space:]]}"}"
+  if [ -n "$cs" ]; then
+    case "$cs" in
+      '{'*)
+        cs_provider="$(_agy_json_flatten_str "$cs" | _agy_json_str_field "modelProvider" || true)" ;;
+      *)
+        if ! _agy_is_unsafe_path "$cs" && [ -f "$cs" ] && [ -r "$cs" ]; then
+          cs_provider="$(_agy_json_flatten_file "$cs" | _agy_json_str_field "modelProvider" || true)"
+        fi ;;
+    esac
+  fi
+  if [ -n "$cs_provider" ]; then
+    eff_provider="$cs_provider"
+    eff_src="--settings"
+  elif [ -n "$app_dir" ] && [ -f "$app_dir/settings.json" ] && [ -r "$app_dir/settings.json" ]; then
+    set_provider="$(_agy_json_flatten_file "$app_dir/settings.json" | _agy_json_str_field "modelProvider" || true)"
+    if [ -n "$set_provider" ]; then
+      eff_provider="$set_provider"
+      eff_src="settings.json"
+    fi
+  fi
+  if [ "$eff_provider" = "gemini" ]; then
+    printf 'gemini_api_key\thigh\t%s\n' "$eff_src"
+    return 0
+  fi
+
+  # Read onboarding previousAuthMethod once (non-secret; used for conflict check & OS keyring fallback)
+  local onb_path="" prev_auth=""
+  if [ -n "$app_dir" ]; then
+    onb_path="$app_dir/cache/onboarding.json"
+    if [ -f "$onb_path" ] && [ -r "$onb_path" ]; then
+      prev_auth="$(_agy_json_flatten_file "$onb_path" | _agy_json_str_field "previousAuthMethod" || true)"
+    fi
+  fi
+
+  # (d) File token (`~/.gemini/antigravity-cli/antigravity-oauth-token`)
+  # Pipe directly into grep boolean tests so token contents never enter shell vars or stdout/stderr.
+  local tok_path="" has_file_token=0
+  if [ -n "$app_dir" ]; then
+    tok_path="$app_dir/antigravity-oauth-token"
+    if [ -f "$tok_path" ] && [ -r "$tok_path" ] \
+       && _agy_json_flatten_file "$tok_path" | grep -E '"token"[[:space:]]*:[[:space:]]*[{][[:space:]]*"' >/dev/null 2>&1; then
+      has_file_token=1
+      if _agy_json_flatten_file "$tok_path" | grep -E '"wif_provider"[[:space:]]*:[[:space:]]*"[[:space:]]*[^"[:space:]]' >/dev/null 2>&1 \
+         || _agy_json_flatten_file "$tok_path" | grep -Ei '"auth_method"[[:space:]]*:[[:space:]]*"[[:space:]]*wif[[:space:]]*"' >/dev/null 2>&1; then
+        printf 'wif\thigh\toauth_token_file\n'
+        return 0
+      fi
+      if _agy_json_flatten_file "$tok_path" | grep -Ei '"auth_method"[[:space:]]*:[[:space:]]*"[[:space:]]*gcp[[:space:]]*"' >/dev/null 2>&1; then
+        printf 'gcp\thigh\toauth_token_file\n'
+        return 0
+      fi
+      if _agy_json_flatten_file "$tok_path" | grep -Ei '"auth_method"[[:space:]]*:[[:space:]]*"[[:space:]]*consumer[[:space:]]*"' >/dev/null 2>&1; then
+        if [ "$prev_auth" = "gcp" ] || [ "$prev_auth" = "wif" ]; then
+          printf 'unknown_oauth\tlow\toauth_token_file_conflict\n'
+          return 0
+        fi
+        printf 'consumer\thigh\toauth_token_file\n'
+        return 0
+      fi
+    fi
+  fi
+
+  # (e) OS Keyring fallback via cache/onboarding.json (plus cli.log tie-breaker on mixed history)
+  if [ -n "$onb_path" ] && [ -f "$onb_path" ] && [ -r "$onb_path" ]; then
+    if [ "$prev_auth" = "gcp" ]; then
+      printf 'gcp\thigh\tonboarding.json\n'
+      return 0
+    fi
+    if [ "$prev_auth" = "wif" ]; then
+      printf 'wif\thigh\tonboarding.json\n'
+      return 0
+    fi
+
+    local onb_flat="" ent=0 cons=0 leg=0 file_only_host=0
+    onb_flat="$(_agy_json_flatten_file "$onb_path" || true)"
+    if printf '%s\n' "$onb_flat" | grep -E '"enterpriseOnboardingComplete"[[:space:]]*:[[:space:]]*true([^[:alnum:]_]|$)' >/dev/null 2>&1; then
+      ent=1
+    fi
+    if printf '%s\n' "$onb_flat" | grep -E '"consumerOnboardingComplete"[[:space:]]*:[[:space:]]*true([^[:alnum:]_]|$)' >/dev/null 2>&1; then
+      cons=1
+    fi
+    if printf '%s\n' "$onb_flat" | grep -E '"onboardingComplete"[[:space:]]*:[[:space:]]*true([^[:alnum:]_]|$)' >/dev/null 2>&1; then
+      leg=1
+    fi
+    if [ -e "$app_dir/cache/antigravity-keyring-unavailable" ] \
+       || agy_env_truthy "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}"; then
+      file_only_host=1
+    fi
+
+    if [ "$ent" -eq 1 ] && [ "$cons" -eq 0 ] && [ "$leg" -eq 0 ]; then
+      printf 'gcp\thigh\tonboarding.json\n'
+      return 0
+    fi
+
+    if [ "$prev_auth" = "consumer" ] \
+       || { { [ "$cons" -eq 1 ] || [ "$leg" -eq 1 ]; } && [ "$ent" -eq 0 ] && [ -z "$prev_auth" ]; }; then
+      if [ "$file_only_host" -eq 1 ] && [ "$has_file_token" -eq 0 ]; then
+        printf 'unknown\tnone\tfile_storage_no_token\n'
+        return 0
+      fi
+      printf 'consumer\thigh\tonboarding.json\n'
+      return 0
+    fi
+
+    if { [ "$cons" -eq 1 ] || [ "$leg" -eq 1 ]; } && [ "$ent" -eq 1 ] && [ -z "$prev_auth" ]; then
+      if [ "$file_only_host" -eq 1 ] && [ "$has_file_token" -eq 0 ]; then
+        printf 'unknown\tnone\tfile_storage_no_token\n'
+        return 0
+      fi
+      local cli_log="$app_dir/cli.log" last_method=""
+      if [ -f "$cli_log" ] && [ -r "$cli_log" ]; then
+        last_method="$({ head -c 1048576 "$cli_log" 2>/dev/null || true; printf '\n'; tail -c 1048576 "$cli_log" 2>/dev/null || true; } \
+          | sed -n -e '/applyAuthResult:/!d' -e 's/^/ /' -e 's/.*[^A-Za-z0-9_]authMethod=\([A-Za-z0-9_-][A-Za-z0-9_-]*\).*/\1/p' \
+          | tail -n 1 \
+          | tr '[:upper:]' '[:lower:]' || true)"
+      fi
+      case "$last_method" in
+        gcp)      printf 'gcp\tmedium\tcli.log\n'; return 0 ;;
+        wif)      printf 'wif\tmedium\tcli.log\n'; return 0 ;;
+        consumer) printf 'consumer\thigh\tcli.log\n'; return 0 ;;
+      esac
+      printf 'unknown_oauth\tlow\tonboarding.json\n'
+      return 0
+    fi
+  fi
+
+  if [ "$has_file_token" -eq 1 ]; then
+    printf 'unknown_oauth\tlow\toauth_token_file\n'
+    return 0
+  fi
+
+  printf 'unknown\tnone\tno_python3\n'
+  return 0
+}
+
 # Detect the effective agy auth route without reading any OS Keychain secrets.
 # Prints one TAB-separated line: `<route>\t<confidence>\t<source>`
 #   route:      gateway | adc | gemini_api_key | gcp | wif | consumer | unknown_oauth | unknown
@@ -34,44 +310,57 @@ agy_env_truthy() {
 agy_detect_auth_route() {
   local custom_settings="${1:-}"
   local gw_env="${AGY_LLM_GATEWAY_URL:-${AGY_GATEWAY_URL:-}}"
-  local app_dir="${HOME:-}/.gemini/antigravity-cli"
-  local cfg_dir="${AGY_CONFIG_DIR:-${HOME:-}/.gemini/config}"
+  local app_dir=""
+  if [ -n "${HOME:-}" ]; then
+    app_dir="${HOME}/.gemini/antigravity-cli"
+  fi
+  local cfg_dir="${AGY_CONFIG_DIR:-}"
+  if [ -z "$cfg_dir" ] && [ -n "${HOME:-}" ]; then
+    cfg_dir="${HOME}/.gemini/config"
+  fi
 
-  local has_mdm=0
+  local has_mdm=0 mdm_ov="" pd=""
   if [ -n "${AGY_ADMIN_SETTINGS_PATH:-}" ]; then
-    [ -r "$AGY_ADMIN_SETTINGS_PATH" ] && has_mdm=1
+    mdm_ov="$AGY_ADMIN_SETTINGS_PATH"
+    mdm_ov="${mdm_ov#"${mdm_ov%%[![:space:]]*}"}"
+    mdm_ov="${mdm_ov%"${mdm_ov##*[![:space:]]}"}"
+    if [ -n "$mdm_ov" ] && ! _agy_is_unsafe_path "$mdm_ov" && [ -r "$mdm_ov" ]; then
+      has_mdm=1
+    fi
   else
+    pd="${ProgramData:-}"
+    pd="${pd#"${pd%%[![:space:]]*}"}"
+    pd="${pd%"${pd##*[![:space:]]}"}"
     if [ -r "/etc/antigravity/admin_settings.json" ] \
        || [ -r "/Library/Application Support/Antigravity/admin_settings.json" ] \
-       || { [ -n "${ProgramData:-}" ] && [ -r "${ProgramData}/Antigravity/admin_settings.json" ]; }; then
+       || { [ -n "$pd" ] && ! _agy_is_unsafe_path "${pd}/Antigravity/admin_settings.json" && [ -r "${pd}/Antigravity/admin_settings.json" ]; }; then
       has_mdm=1
     fi
   fi
 
   # Fast path when no auth/config signals exist on disk or in the environment.
   if [ "$has_mdm" -eq 0 ] && [ -z "$custom_settings" ] && [ -z "$gw_env" ] && [ -z "${AGY_ADC_AUTH:-}" ] \
-     && [ ! -r "$cfg_dir/config.json" ] \
-     && [ ! -r "$app_dir/settings.json" ] \
-     && [ ! -r "$app_dir/antigravity-oauth-token" ] \
-     && [ ! -r "$app_dir/cache/onboarding.json" ]; then
+     && { [ -z "$cfg_dir" ] || [ ! -r "$cfg_dir/config.json" ]; } \
+     && { [ -z "$app_dir" ] || { [ ! -r "$app_dir/settings.json" ] \
+          && [ ! -r "$app_dir/antigravity-oauth-token" ] \
+          && [ ! -r "$app_dir/cache/onboarding.json" ]; }; }; then
     printf 'unknown\tnone\tnone\n'
     return 0
   fi
 
-  if ! command -v python3 >/dev/null 2>&1; then
-    if [ -n "${gw_env#"${gw_env%%[![:space:]]*}"}" ]; then
-      printf 'gateway\thigh\tenv\n'
-      return 0
-    fi
-    if agy_env_truthy "${AGY_ADC_AUTH:-}"; then
-      printf 'adc\thigh\tAGY_ADC_AUTH\n'
-      return 0
-    fi
-    printf 'unknown\tnone\tno_python3\n'
+  local py_cmd=""
+  if ! py_cmd="$(_agy_find_python3)"; then
+    _agy_detect_auth_route_posix "$custom_settings" "$gw_env" "$app_dir" "$cfg_dir"
     return 0
   fi
 
-  python3 - "$custom_settings" <<'PY' 2>/dev/null || printf 'unknown\tnone\terror\n'
+  local py_argv=()
+  case "$py_cmd" in
+    "py -3") py_argv=(py -3) ;;
+    *)       py_argv=("$py_cmd") ;;
+  esac
+
+  "${py_argv[@]}" - "$custom_settings" <<'PY' 2>/dev/null || printf 'unknown\tnone\terror\n'
 import json
 import os
 import re
@@ -105,6 +394,21 @@ def load_json_dict(path):
     return data if isinstance(data, dict) else {}
 
 
+def is_unsafe_path(p):
+    if p.startswith("\\\\") or p.startswith("\\??") or p.startswith("/??"):
+        return True
+    if p.startswith("//") and not p.startswith("///"):
+        ost = (os.environ.get("OSTYPE") or "").lower()
+        if (
+            os.name == "nt"
+            or sys.platform.lower().startswith(("win", "msys", "cygwin"))
+            or ost.startswith(("msys", "cygwin", "win32"))
+            or bool(os.environ.get("MSYSTEM"))
+        ):
+            return True
+    return False
+
+
 def load_custom_settings(raw):
     s = (raw or "").strip()
     if not s:
@@ -117,22 +421,16 @@ def load_custom_settings(raw):
         except Exception:
             return {}
     # Never stat UNC, Win32 device, or NT object paths.
-    if s.startswith("\\\\") or s.startswith("\\??") or s.startswith("/??"):
+    if is_unsafe_path(s):
         return {}
-    if s.startswith("//") and not s.startswith("///"):
-        ost = (os.environ.get("OSTYPE") or "").lower()
-        if (
-            os.name == "nt"
-            or ost.startswith(("msys", "cygwin", "win32"))
-            or bool(os.environ.get("MSYSTEM"))
-        ):
-            return {}
     return load_json_dict(s)
 
 
 def find_admin_settings_path():
     override = (os.environ.get("AGY_ADMIN_SETTINGS_PATH") or "").strip()
     if override:
+        if is_unsafe_path(override):
+            return ""
         return override if os.path.isfile(override) else ""
     candidates = [
         "/etc/antigravity/admin_settings.json",
@@ -142,7 +440,7 @@ def find_admin_settings_path():
     if prog_data:
         candidates.append(os.path.join(prog_data, "Antigravity", "admin_settings.json"))
     for p in candidates:
-        if os.path.isfile(p):
+        if not is_unsafe_path(p) and os.path.isfile(p):
             return p
     return ""
 
@@ -285,7 +583,7 @@ PY
 }
 
 # Print remediation instructions when Consumer OAuth is blocked before spawning agy.
-# $1 = caller name (e.g. agy-delegate or agy-handoff), $2 = detection source
+# $1 = caller name (e.g. agy-delegate, agy-handoff, or agy-job), $2 = detection source
 agy_print_consumer_oauth_block() {
   local caller="${1:-agy-delegate}" src="${2:-oauth}"
   cat >&2 <<EOF
@@ -309,4 +607,38 @@ ${caller}:      https://github.com/google-gemini/gemini-api-cli
 ${caller}:
 ${caller}: (Human-only override, at your own risk: set AGY_ALLOW_CONSUMER_OAUTH=1 in your shell environment.)
 EOF
+}
+
+# Synchronous pre-flight Consumer OAuth ToS §6 guard shared by agy-handoff and
+# agy-job start (and any wrapper without its own signal() helper).
+# Args: $1 = caller name (e.g. agy-handoff | agy-job)
+#       $2 = optional --settings raw value (inline JSON or path)
+#       $3 = optional model name for AGY_SIGNAL
+# Returns 0 when allowed, or prints remediation + AGY_SIGNAL (and tees to
+# AGY_USAGE_LOG / CLAUDE_PLUGIN_OPTION_USAGE_LOG if set) and returns 11.
+agy_guard_consumer_oauth() {
+  local caller="${1:-agy-delegate}" custom_settings="${2:-}" model="${3:-}"
+  if agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
+    return 0
+  fi
+  local auth_line="" auth_route="" auth_conf="" auth_src=""
+  auth_line="$(agy_detect_auth_route "$custom_settings" 2>/dev/null || true)"
+  IFS=$'\t' read -r auth_route auth_conf auth_src <<EOF
+$auth_line
+EOF
+  if [ "$auth_route" = "consumer" ] && [ "$auth_conf" = "high" ]; then
+    agy_print_consumer_oauth_block "$caller" "$auth_src"
+    local safe_src="" safe_model="" sig_line="" ulog=""
+    safe_src="$(printf '%s' "$auth_src" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-80)"
+    safe_model="$(printf '%s' "$model" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-120)"
+    sig_line="$(printf 'AGY_SIGNAL {"status":"CONSUMER_OAUTH_BLOCKED","reason":"Consumer OAuth detected (%s) — switch to GCP / Vertex ADC / Gemini API key (Antigravity ToS §6)","model":"%s","retry":""}' "$safe_src" "$safe_model")"
+    printf '%s\n' "$sig_line" >&2
+    ulog="${AGY_USAGE_LOG:-${CLAUDE_PLUGIN_OPTION_USAGE_LOG:-}}"
+    if [ -n "$ulog" ]; then
+      mkdir -p "$(dirname "$ulog")" 2>/dev/null || true
+      printf '%s\n' "$sig_line" >>"$ulog" 2>/dev/null || true
+    fi
+    return 11
+  fi
+  return 0
 }

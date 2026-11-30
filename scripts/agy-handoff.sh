@@ -190,25 +190,7 @@ if [ "$PRINT" = "1" ]; then
 fi
 
 # ---- pre-flight Consumer OAuth ToS §6 guard (before --background and agy --new-project) ---
-if ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
-  AUTH_LINE="$(agy_detect_auth_route "" 2>/dev/null || true)"
-  AUTH_ROUTE=""; AUTH_CONF=""; AUTH_SRC=""
-  IFS=$'\t' read -r AUTH_ROUTE AUTH_CONF AUTH_SRC <<EOF
-$AUTH_LINE
-EOF
-  if [ "$AUTH_ROUTE" = "consumer" ] && [ "$AUTH_CONF" = "high" ]; then
-    agy_print_consumer_oauth_block "agy-handoff" "$AUTH_SRC"
-    safe_src="$(printf '%s' "$AUTH_SRC" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-80)"
-    safe_model="$(printf '%s' "${MODEL:-}" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-120)"
-    sig_line="$(printf 'AGY_SIGNAL {"status":"CONSUMER_OAUTH_BLOCKED","reason":"Consumer OAuth detected (%s) — switch to GCP / Vertex ADC / Gemini API key (Antigravity ToS §6)","model":"%s","retry":""}' "$safe_src" "$safe_model")"
-    printf '%s\n' "$sig_line" >&2
-    if [ -n "${AGY_USAGE_LOG:-}" ]; then
-      mkdir -p "$(dirname "$AGY_USAGE_LOG")" 2>/dev/null || true
-      printf '%s\n' "$sig_line" >>"$AGY_USAGE_LOG" 2>/dev/null || true
-    fi
-    exit 11
-  fi
-fi
+agy_guard_consumer_oauth "agy-handoff" "" "${MODEL:-}" || exit $?
 
 # ---- background: detach as an agy-job so status/result work unchanged --------------------------
 if [ "$BACKGROUND" = "1" ]; then
