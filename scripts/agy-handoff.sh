@@ -45,7 +45,8 @@
 #
 # Exit codes: 0 verified | 1 usage/refused | 2 executor failed and nothing verified |
 #             4 verification still failing after the fix-ups | 6 a named test file was modified |
-#             10 quota | 11 auth | 12 executor timeout (and verification failed) | 13 agy missing |
+#             10 quota / prepaid balance | 11 auth / Consumer OAuth blocked (ToS §6) / ToS 403 |
+#             12 executor timeout (and verification failed) | 13 agy missing |
 #             14 model unavailable | 15 permission denied | 16 cli flag/option error
 #
 # AGY_USAGE / AGY_SIGNAL lines from every delegation pass through on stderr (and into
@@ -55,6 +56,8 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DELEGATE="${AGY_DELEGATE_BIN:-$HERE/agy-delegate.sh}"
 REG="${ANTIGRAVITY_JOBS:-$HOME/.antigravity-jobs}"
+# shellcheck source=lib/auth-check.sh
+. "$HERE/lib/auth-check.sh"
 
 usage() { sed -n '/^# Usage:/,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' | sed '$d'; }
 die() { echo "agy-handoff: $*" >&2; exit 1; }
@@ -184,6 +187,27 @@ if [ "$PRINT" = "1" ]; then
   echo "--- prompt (step 1) ---"
   printf '%s\n' "$PROMPT1"
   exit 0
+fi
+
+# ---- pre-flight Consumer OAuth ToS §6 guard (before --background and agy --new-project) ---
+if ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
+  AUTH_LINE="$(agy_detect_auth_route "" 2>/dev/null || true)"
+  AUTH_ROUTE=""; AUTH_CONF=""; AUTH_SRC=""
+  IFS=$'\t' read -r AUTH_ROUTE AUTH_CONF AUTH_SRC <<EOF
+$AUTH_LINE
+EOF
+  if [ "$AUTH_ROUTE" = "consumer" ] && [ "$AUTH_CONF" = "high" ]; then
+    agy_print_consumer_oauth_block "agy-handoff" "$AUTH_SRC"
+    safe_src="$(printf '%s' "$AUTH_SRC" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-80)"
+    safe_model="$(printf '%s' "${MODEL:-}" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-120)"
+    sig_line="$(printf 'AGY_SIGNAL {"status":"CONSUMER_OAUTH_BLOCKED","reason":"Consumer OAuth detected (%s) — switch to GCP / Vertex ADC / Gemini API key (Antigravity ToS §6)","model":"%s","retry":""}' "$safe_src" "$safe_model")"
+    printf '%s\n' "$sig_line" >&2
+    if [ -n "${AGY_USAGE_LOG:-}" ]; then
+      mkdir -p "$(dirname "$AGY_USAGE_LOG")" 2>/dev/null || true
+      printf '%s\n' "$sig_line" >>"$AGY_USAGE_LOG" 2>/dev/null || true
+    fi
+    exit 11
+  fi
 fi
 
 # ---- background: detach as an agy-job so status/result work unchanged --------------------------

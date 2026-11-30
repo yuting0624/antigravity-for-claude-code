@@ -206,8 +206,8 @@ rc_label() {
     3)  echo 'empty output' ;;
     4)  echo 'VERIFY failed — tests still red after the allowed fix-ups (agy-handoff)' ;;
     6)  echo 'TESTS modified — a protected --tests file was edited by the executor (agy-handoff)' ;;
-    10) echo 'QUOTA — retry later with --continue' ;;
-    11) echo 'AUTH required — run `agy` once interactively' ;;
+    10) echo 'QUOTA / prepaid balance — retry later with --continue' ;;
+    11) echo 'AUTH / ToS blocked — sign in via a Google Cloud project (2. Use a Google Cloud project), set AGY_ADC_AUTH=true, or set modelProvider:"gemini" + GEMINI_API_KEY (Consumer OAuth is blocked under ToS §6)' ;;
     12) echo 'TIMEOUT — raise --timeout or narrow scope (agy 1.1.28+: the PARTIAL reply is in the output, rc 0 on 1.1.28–1.4.x / rc 3 on 1.5.0+; --continue resumes the conversation)' ;;
     13) echo 'agy MISSING — install the Antigravity CLI' ;;
     14) echo 'MODEL unavailable — check `agy models` / tier remap' ;;
