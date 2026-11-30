@@ -39,6 +39,6 @@ spec + round-trip + verification overhead. Tiny tasks are cheaper to just do you
 Bash-tool limit (notably write runs now default `--print-timeout` to `25m`) — start long interactive writes in the background via `agy-job start` (or raise Bash's `timeout` up to `600000` ms) and keep working (this also keeps the prompt
 cache warm and frees you to do other turns):
 `ID=$(agy-job start --tier pro --dir . "<task>")`
-then check `/antigravity:status` and collect with `/antigravity:result <id>`.
+then check `/antigravity:status` and collect with `/antigravity:result <id>` (check the exit code of `agy-job start` first: on high-confidence Consumer OAuth it exits `11` synchronously with an empty `ID` and `AGY_SIGNAL CONSUMER_OAUTH_BLOCKED` on stderr rather than creating a job).
 (Don't do this when YOU are headless `claude -p` — one-shot, no later turn to collect;
 delegate synchronously there.)

@@ -4215,15 +4215,15 @@ check "no-python PATH: agy-delegate allows settings.json modelProvider=gemini ->
 
 # 3. Synchronous pre-flight Consumer OAuth guard in scripts/agy-job.sh start
 JOB_OAUTH_REG="$TMP/job-oauth-reg"; mkdir -p "$JOB_OAUTH_REG"
-rm -f "$CONS_CNT"
-out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
+JOB_CONS_CNT="$TMP/job-cons-cnt"; rm -f "$JOB_CONS_CNT"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$JOB_CONS_CNT" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
 check "agy-job start blocks Consumer OAuth synchronously -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 check "agy-job start block message includes remediation" 11 "$rc" "gemini-api-cli" "$out"
 job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
 check "agy-job start creates ZERO job directories when blocked" 0 0 "0" "$job_dir_cnt"
 # Secondary invariant paired with the synchronous zero-job-dir check above: confirm agy was not invoked
-if [ -e "$CONS_CNT" ]; then
-  echo "FAIL: agy-job start invoked agy despite Consumer OAuth block (calls=$(cat "$CONS_CNT"))"; FAIL=$((FAIL+1))
+if [ -e "$JOB_CONS_CNT" ]; then
+  echo "FAIL: agy-job start invoked agy despite Consumer OAuth block (calls=$(cat "$JOB_CONS_CNT"))"; FAIL=$((FAIL+1))
 else echo "ok: agy-job start makes ZERO agy calls when blocked"; PASS=$((PASS+1)); fi
 
 # Positional prompt or option-value tricks must NOT bypass agy-job start guard
