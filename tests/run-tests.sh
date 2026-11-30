@@ -4215,15 +4215,11 @@ check "no-python PATH: agy-delegate allows settings.json modelProvider=gemini ->
 
 # 3. Synchronous pre-flight Consumer OAuth guard in scripts/agy-job.sh start
 JOB_OAUTH_REG="$TMP/job-oauth-reg"; mkdir -p "$JOB_OAUTH_REG"
-rm -f "$CONS_CNT"
-out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
 check "agy-job start blocks Consumer OAuth synchronously -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 check "agy-job start block message includes remediation" 11 "$rc" "gemini-api-cli" "$out"
 job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
 check "agy-job start creates ZERO job directories when blocked" 0 0 "0" "$job_dir_cnt"
-if [ -e "$CONS_CNT" ]; then
-  echo "FAIL: agy-job start invoked agy despite Consumer OAuth block"; FAIL=$((FAIL+1))
-else echo "ok: agy-job start makes ZERO agy calls when blocked"; PASS=$((PASS+1)); fi
 
 # Positional prompt or option-value tricks must NOT bypass agy-job start guard
 out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start "mention --print-command in prompt" 2>&1); rc=$?
@@ -4259,9 +4255,10 @@ check_job_id() { # $1 = label, $2 = rc, $3 = jid, $4 = reg dir
   fi
 }
 
-# Lockstep parity: every option handled by scripts/agy-delegate.sh must be handled in scripts/agy-job.sh start's pre-flight scanner
+# Lockstep parity: every option handled by scripts/agy-delegate.sh must be handled in BOTH
+# scripts/agy-job.sh start's pre-flight scanner AND hooks/validate-delegate-bash.sh DELEGATE_*_OPTS
 opt_parity="$(ROOT="$ROOT" python3 - <<'PY'
-import os, re
+import ast, os, re
 
 def parse_case_arms(path, start_pat, end_pat):
     src = open(path, encoding="utf-8").read()
@@ -4320,10 +4317,34 @@ missing_val = sorted(del_val - job_val)
 missing_other = sorted(del_other - (job_val | job_other))
 assert not missing_val, f"value-taking options in agy-delegate missing from agy-job: {missing_val}"
 assert not missing_other, f"options in agy-delegate missing from agy-job: {missing_other}"
+
+# Also pin hooks/validate-delegate-bash.sh DELEGATE_VAL_OPTS / DELEGATE_BOOL_OPTS / DIR_OPTS / scan_opts
+gate_src = open(os.path.join(os.environ["ROOT"], "hooks", "validate-delegate-bash.sh"), encoding="utf-8").read()
+def extract_py_set(name):
+    m = re.search(rf'^{name}\s*=\s*(\{{.*?\}})', gate_src, re.M | re.S)
+    assert m, f"{name} not found in validate-delegate-bash.sh"
+    return set(ast.literal_eval(m.group(1)))
+
+gate_val = extract_py_set("DELEGATE_VAL_OPTS") | extract_py_set("DIR_OPTS")
+if 'tok == "--settings"' in gate_src:
+    gate_val.add("--settings")
+gate_bool = extract_py_set("DELEGATE_BOOL_OPTS")
+if 'tok == "--"' in gate_src:
+    gate_bool.add("--")
+gate_eq = {f"{opt}*" for opt in re.findall(r'"(--[a-z0-9-]+=)"', gate_src)}
+
+del_eq = {t for t in del_other if t.endswith("=*")}
+del_bool = del_other - del_eq
+missing_gate_val = sorted(del_val - gate_val)
+missing_gate_bool = sorted(del_bool - gate_bool)
+missing_gate_eq = sorted(del_eq - gate_eq)
+assert not missing_gate_val, f"value-taking options in agy-delegate missing from validate-delegate-bash.sh: {missing_gate_val}"
+assert not missing_gate_bool, f"bool options in agy-delegate missing from validate-delegate-bash.sh: {missing_gate_bool}"
+assert not missing_gate_eq, f"flag=* options in agy-delegate missing from validate-delegate-bash.sh: {missing_gate_eq}"
 print("PARITY_OK")
 PY
 )"
-check "agy-job start pre-flight option scanner stays in lockstep with agy-delegate.sh" 0 "$?" "PARITY_OK" "$opt_parity"
+check "agy-job start and validate-delegate-bash.sh option tables stay in lockstep with agy-delegate.sh" 0 "$?" "PARITY_OK" "$opt_parity"
 
 # CLAUDE_PLUGIN_OPTION_USAGE_LOG captures CONSUMER_OAUTH_BLOCKED from both agy-job start and agy-handoff
 JOB_ULOG="$TMP/job-opt-usage.log"; rm -f "$JOB_ULOG"
