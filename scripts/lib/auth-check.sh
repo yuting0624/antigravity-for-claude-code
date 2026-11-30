@@ -81,6 +81,13 @@ _agy_posix_inspect_json() {
       sub(/[ \t\r\n]+$/, "", s)
       return tolower(s)
     }
+    function hex_byte(h2,   d1, d2, hx) {
+      hx = "0123456789abcdef"
+      d1 = index(hx, tolower(substr(h2, 1, 1))) - 1
+      d2 = index(hx, tolower(substr(h2, 2, 1))) - 1
+      if (d1 < 0 || d2 < 0) return -1
+      return d1 * 16 + d2
+    }
     function record_val(vtype, vval,   v) {
       if (depth == 1) {
         if (k1 == "gateway") {
@@ -150,6 +157,7 @@ _agy_posix_inspect_json() {
           while (pos <= len) {
             c = substr(src, pos, 1)
             if (c == "\"") { pos++; closed = 1; break }
+            if (c == "\n" || c == "\r" || c == "\t") { err = 1; break }
             if (c == "\\") {
               pos++
               if (pos > len) { err = 1; break }
@@ -163,7 +171,14 @@ _agy_posix_inspect_json() {
                 if (pos + 4 > len) { err = 1; break }
                 hx = substr(src, pos + 1, 4)
                 if (hx !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) { err = 1; break }
-                s = s "\\u" hx
+                if (substr(hx, 1, 2) == "00") {
+                  cp = hex_byte(substr(hx, 3, 2))
+                  if (cp >= 32 && cp <= 126) s = s sprintf("%c", cp)
+                  else if (cp == 9 || cp == 10 || cp == 13) s = s " "
+                  else s = s "\\u" hx
+                } else {
+                  s = s "\\u" hx
+                }
                 pos += 4
               } else { err = 1; break }
               pos++; continue

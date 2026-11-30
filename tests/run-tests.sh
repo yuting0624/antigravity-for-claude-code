@@ -4103,6 +4103,85 @@ printf '{"token":{"access_token":"secret \\"auth_method\\":\\"gcp\\""},"auth_met
   > "$AH_SPOOF/.gemini/antigravity-cli/antigravity-oauth-token"
 r="$(PATH="$NOPY_BIN" detect_route "$AH_SPOOF")"
 check "no-python fallback: escaped string inside token does NOT spoof gcp -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+# Differential parity suite: compare _agy_posix_inspect_str against Python json.loads across valid & malformed JSON
+awk_diff_out="$(ROOT="$ROOT" python3 - <<'PY'
+import json, os, re, subprocess
+
+def py_expected(raw):
+    clean = re.sub(r"(?m)^[ \t]*//.*$", "", raw)
+    try:
+        d = json.loads(clean)
+        if not isinstance(d, dict):
+            d = {}
+    except Exception:
+        d = {}
+    gw = d.get("gateway") if isinstance(d.get("gateway"), dict) else {}
+    gw_url = 1 if (isinstance(gw.get("url"), str) and gw.get("url").strip()) else 0
+    gw_dis = 1 if gw.get("enabled") is False else 0
+    mp_raw = d.get("modelProvider")
+    mp = ("gemini" if mp_raw.strip().lower() == "gemini" else "other") if (isinstance(mp_raw, str) and mp_raw.strip()) else "none"
+    pa_raw = d.get("previousAuthMethod")
+    if isinstance(pa_raw, str) and pa_raw.strip():
+        v = pa_raw.strip().lower()
+        pa = v if v in ("gcp", "wif", "consumer") else "other"
+    else:
+        pa = "none"
+    tok = d.get("token")
+    has_tok = 1 if (isinstance(tok, dict) and len(tok) > 0) else 0
+    wif_raw = d.get("wif_provider")
+    has_wif = 1 if (isinstance(wif_raw, str) and wif_raw.strip()) else 0
+    am_raw = d.get("auth_method")
+    if isinstance(am_raw, str) and am_raw.strip():
+        v = am_raw.strip().lower()
+        am = v if v in ("gcp", "wif", "consumer") else "other"
+    else:
+        am = "none"
+    ent = 1 if d.get("enterpriseOnboardingComplete") is True else 0
+    cons = 1 if d.get("consumerOnboardingComplete") is True else 0
+    leg = 1 if d.get("onboardingComplete") is True else 0
+    return f"{gw_url}\t{gw_dis}\t{mp}\t{pa}\t{has_tok}\t{has_wif}\t{am}\t{ent}{cons}{leg}"
+
+cases = [
+    "", "   \n  ", "// only comment\n", "{}", "[]", '"str"', "true", "123",
+    '{"modelProvider":"gemini",}',
+    "{'modelProvider':'gemini'}",
+    '{modelProvider:"gemini"}',
+    '{"modelProvider":"gemini"',
+    '{"modelProvider":"gemini"}}',
+    '{"modelProvider":"gemini"} trailing',
+    '{"modelProvider":"gemini"} {"a":1}',
+    '{"modelProvider":"gemini","a":[1,2,]}',
+    '{"modelProvider":"gemini","a":tru}',
+    '{"modelProvider":"gemini","a":01}',
+    '{"modelProvider":"gemini","a":"\\q"}',
+    '{"modelProvider":"gemini","a":"\\u123g"}',
+    '{"modelProvider":"gemini","a":"unterm}',
+    '{"modelProvider":"gemini","a":"raw\nnewline"}',
+    '{"modelProvider":"GeMiNi","n":-12.34e+5,"arr":[true,false,null,[],{}]}',
+    '{"nested":{"modelProvider":"gemini"},"arr":[{"gateway":{"url":"https://x"}}]}',
+    '{"gateway":{"headers":{"a":[1,{"enabled":false}]},"url":"https://gw","enabled":false}}',
+    '{"gateway":{"url":"https://gw","headers":{"enabled":false}}}',
+    '{"gateway":{"url":"https://gw"},"gateway":null}',
+    '{"token":{"a":"x \\"auth_method\\":\\"gcp\\" \\\\"},"auth_method":"consumer","wif_provider":"   "}',
+    '{"token":{},"auth_method":"consumer"}',
+    '{"enterpriseOnboardingComplete":true,"enterpriseOnboardingComplete":false,"consumerOnboardingComplete":true}',
+    '// lead comment\n{\n  // inner comment\n  "previousAuthMethod": "WIF",\n  "onboardingComplete": true\n}\n',
+    '{"gateway":{"url":"https://gw/\\u0078","enabled":true}}',
+    '{"modelProvider":"\\u0067emini"}',
+]
+auth_sh = os.path.join(os.environ["ROOT"], "scripts", "lib", "auth-check.sh")
+for raw in cases:
+    want = py_expected(raw)
+    got = subprocess.check_output(
+        ["bash", "-c", '. "$1"; _agy_posix_inspect_str "$2"', "_", auth_sh, raw],
+        text=True,
+    ).rstrip("\n")
+    assert got == want, f"divergence on {raw!r}: want={want!r} got={got!r}"
+print(f"DIFF_PARITY_OK:{len(cases)}")
+PY
+)"
+check "no-python fallback: 33-case differential parity against Python json.loads (valid + malformed)" 0 "$?" "DIFF_PARITY_OK:33" "$awk_diff_out"
 r="$(PATH="$NOPY_BIN" detect_route "$AH_ONB_CONS")"
 check "no-python fallback: OS-keyring consumer-only onboarding.json -> consumer/high" 0 0 "$(printf 'consumer\thigh\tonboarding.json')" "$r"
 r="$(PATH="$NOPY_BIN" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true detect_route "$AH_ONB_CONS")"
