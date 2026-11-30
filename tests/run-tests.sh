@@ -4215,11 +4215,16 @@ check "no-python PATH: agy-delegate allows settings.json modelProvider=gemini ->
 
 # 3. Synchronous pre-flight Consumer OAuth guard in scripts/agy-job.sh start
 JOB_OAUTH_REG="$TMP/job-oauth-reg"; mkdir -p "$JOB_OAUTH_REG"
-out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
+rm -f "$CONS_CNT"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
 check "agy-job start blocks Consumer OAuth synchronously -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 check "agy-job start block message includes remediation" 11 "$rc" "gemini-api-cli" "$out"
 job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
 check "agy-job start creates ZERO job directories when blocked" 0 0 "0" "$job_dir_cnt"
+# Secondary invariant paired with the synchronous zero-job-dir check above: confirm agy was not invoked
+if [ -e "$CONS_CNT" ]; then
+  echo "FAIL: agy-job start invoked agy despite Consumer OAuth block (calls=$(cat "$CONS_CNT"))"; FAIL=$((FAIL+1))
+else echo "ok: agy-job start makes ZERO agy calls when blocked"; PASS=$((PASS+1)); fi
 
 # Positional prompt or option-value tricks must NOT bypass agy-job start guard
 out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start "mention --print-command in prompt" 2>&1); rc=$?
@@ -4228,6 +4233,8 @@ out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" st
 check "agy-job start: '--settings' after '--' does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start --tier --print-command "hi" 2>&1); rc=$?
 check "agy-job start: '--print-command' as value of --tier does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start -m --print-command "hi" 2>&1); rc=$?
+check "agy-job start: '--print-command' as value of -m does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
 check "agy-job start: still ZERO job dirs after bypass attempts" 0 0 "0" "$job_dir_cnt"
 
@@ -4253,6 +4260,13 @@ check_job_id() { # $1 = label, $2 = rc, $3 = jid, $4 = reg dir
   else
     echo "FAIL: $1 (rc=$2, jid='$3', dir_exists=$([ -d "$4/$3" ] && echo 1 || echo 0))"; FAIL=$((FAIL+1))
   fi
+}
+check_job_done() { # $1 = label, $2 = job dir, $3 = expected stdout substring
+  wait_job_rc "$2"
+  local _jrc="" _jout=""
+  _jrc="$(cat "$2/rc" 2>/dev/null || true)"; _jrc="${_jrc:-99}"
+  _jout="$(cat "$2/out" 2>/dev/null || true)"
+  check "$1" 0 "$_jrc" "$3" "$_jout"
 }
 
 # Lockstep parity: every option handled by scripts/agy-delegate.sh must be handled in BOTH
@@ -4356,28 +4370,23 @@ check "agy-handoff writes CONSUMER_OAUTH_BLOCKED to CLAUDE_PLUGIN_OPTION_USAGE_L
 
 jid1=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start --tier flash "allow override" 2>/dev/null); rc=$?
 check_job_id "agy-job start succeeds under AGY_ALLOW_CONSUMER_OAUTH=1 (valid job ID + dir)" "$rc" "$jid1" "$JOB_OAUTH_REG"
-wait_job_rc "$JOB_OAUTH_REG/$jid1"
-check "agy-job start (AGY_ALLOW_CONSUMER_OAUTH=1) completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid1/rc" 2>/dev/null)"
+check_job_done "agy-job start (AGY_ALLOW_CONSUMER_OAUTH=1) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid1" "STUB_OK"
 
 jid2=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$JOB" start --tier flash "allow adc" 2>/dev/null); rc=$?
 check_job_id "agy-job start succeeds under AGY_ADC_AUTH=true (valid job ID + dir)" "$rc" "$jid2" "$JOB_OAUTH_REG"
-wait_job_rc "$JOB_OAUTH_REG/$jid2"
-check "agy-job start (AGY_ADC_AUTH=true) completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid2/rc" 2>/dev/null)"
+check_job_done "agy-job start (AGY_ADC_AUTH=true) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid2" "STUB_OK"
 
 jid3=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings '{"modelProvider":"gemini"}' "allow settings space" 2>/dev/null); rc=$?
 check_job_id "agy-job start succeeds with --settings <json> modelProvider=gemini (valid job ID + dir)" "$rc" "$jid3" "$JOB_OAUTH_REG"
-wait_job_rc "$JOB_OAUTH_REG/$jid3"
-check "agy-job start (--settings space) completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid3/rc" 2>/dev/null)"
+check_job_done "agy-job start (--settings space) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid3" "STUB_OK"
 
 jid4=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings='{"modelProvider":"gemini"}' "allow settings eq" 2>/dev/null); rc=$?
 check_job_id "agy-job start succeeds with --settings=<json> modelProvider=gemini (valid job ID + dir)" "$rc" "$jid4" "$JOB_OAUTH_REG"
-wait_job_rc "$JOB_OAUTH_REG/$jid4"
-check "agy-job start (--settings=) completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid4/rc" 2>/dev/null)"
+check_job_done "agy-job start (--settings=) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid4" "STUB_OK"
 
 jid5=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" "$JOB" start --print-command "dry run" 2>/dev/null); rc=$?
 check_job_id "agy-job start --print-command skips Consumer OAuth guard (valid job ID + dir)" "$rc" "$jid5" "$JOB_OAUTH_REG"
-wait_job_rc "$JOB_OAUTH_REG/$jid5"
-check "agy-job start --print-command completes with rc=0" 0 0 "0" "$(cat "$JOB_OAUTH_REG/$jid5/rc" 2>/dev/null)"
+check_job_done "agy-job start --print-command completes with exact rc=0 and prints agy command" "$JOB_OAUTH_REG/$jid5" "agy --model"
 
 echo ""
 if [ "$SKIP" -gt 0 ]; then

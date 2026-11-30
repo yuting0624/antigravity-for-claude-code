@@ -6,7 +6,7 @@
 # synchronously there instead; there is no later turn to collect the result.)
 #
 # Usage:
-#   agy-job.sh start  [agy-delegate options] "task"   # -> prints a JOB_ID, returns now
+#   agy-job.sh start  [agy-delegate options] "task"   # -> prints a JOB_ID, returns now (or exits 11 synchronously if Consumer OAuth is blocked)
 #   agy-job.sh list                                    # jobs started from this dir
 #   agy-job.sh status <id>                             # running | done(rc) | failed | cancelled
 #   agy-job.sh result <id>                             # print stdout (+rc) when finished
@@ -227,7 +227,8 @@ case "$cmd" in
     [ -x "$DELEGATE" ] || die "delegate not executable: $DELEGATE"
     # Synchronous pre-flight Consumer OAuth ToS §6 guard before creating a job dir or
     # backgrounding (skips --print-command / -h / --help; mirrors scripts/agy-delegate.sh's
-    # option table and is pinned in lockstep against it by tests/run-tests.sh).
+    # option table and is pinned in lockstep against it by tests/run-tests.sh; --read-only
+    # rejects explicit --settings in agy-delegate so no synthetic settings modeling is needed).
     job_settings="" job_model="" job_print_cmd=0 _prev_opt=""
     for _arg in "$@"; do
       if [ -n "$_prev_opt" ]; then
