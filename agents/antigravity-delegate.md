@@ -121,8 +121,8 @@ not over `--dir`) · `--sandbox` (does NOT contain anything; measured inert unde
 The wrapper exits non-zero and prints an `AGY_SIGNAL {...}` line on failure:
 
 - `1` wrapper usage / conflicting flags (e.g. combining `--read-only`/`--allow-url` with `--yolo` or `--mode accept-edits|auto`, or combining `-c`/`--continue` with `-r`/`--resume`/`--conversation`) → fix the invocation immediately; do not retry the conflicting flags.
-- `10` quota / rate limit → report it; suggest the caller retry later with `--continue`.
-- `11` auth required → tell the caller to run `agy` once interactively to sign in.
+- `10` quota / rate limit / Gemini Enterprise prepaid balance exhausted → report it; suggest the caller retry later with `--continue`.
+- `11` auth / ToS blocked (`CONSUMER_OAUTH_BLOCKED`, `TOS_BLOCKED`, or `AUTH_REQUIRED`) → stop and report the exact `AGY_SIGNAL` to the caller (never attempt to bypass Consumer OAuth blocks). Tell the caller to use a supported auth route: Google Cloud project (`agy` → `/logout` → `2. Use a Google Cloud project`), Vertex AI ADC (`AGY_ADC_AUTH=true`), Gemini API key (`{"modelProvider":"gemini"}` + `GEMINI_API_KEY`), or official `github.com/google-gemini/gemini-api-cli`.
 - `12` timeout → suggest a larger `--timeout` or a narrower task (and tell the caller to check `git status` / `git diff` on write tasks).
 - `13` agy missing → report the install step (https://antigravity.google/docs/cli-using).
 - `14` model unavailable (`MODEL_UNAVAILABLE`) → report the unavailable model and suggest checking `agy models` or using an unremapped tier.

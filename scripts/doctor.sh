@@ -11,12 +11,15 @@ bad()  { printf '  ✗ %s\n' "$*"; FAIL=1; }
 warn() { printf '  ⚠ %s\n' "$*"; }   # advisory; does NOT fail the check
 info() { printf '    %s\n' "$*"; }
 FAIL=0
+MODELS=""
 
 # Claude Code injects userConfig options as CLAUDE_PLUGIN_OPTION_* into HOOKS only,
 # never into Bash-tool subshells (#101). Load them from settings.json when unset.
 # shellcheck source=lib/plugin-options.sh
 . "$HERE/lib/plugin-options.sh"
 load_plugin_options
+# shellcheck source=lib/auth-check.sh
+. "$HERE/lib/auth-check.sh"
 
 # Portable <mtime>:<size> signature following symlinks (GNU coreutils stat, else BSD stat).
 file_stat_sig() {
@@ -59,16 +62,17 @@ tier_cache_file() {
 }
 
 tier_cache_key() {
-  local bin app oauth_present="0"
+  local bin app oauth_present="0" gw_env=""
   bin="$(command -v agy 2>/dev/null || true)"
   app="$HOME/.gemini/antigravity-cli"
   [ -s "$app/antigravity-oauth-token" ] && oauth_present="1"
-  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \
+  gw_env="${AGY_LLM_GATEWAY_URL:-${AGY_GATEWAY_URL:-}}"
+  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
     "$bin" "$(file_stat_sig "$bin")" \
     "$oauth_present" \
     "$(file_content_sig "$app/settings.json")" \
     "$(file_content_sig "$app/cache/onboarding.json")" \
-    "${AGY_ADC_AUTH:-}" "${GEMINI_API_KEY:+1}" \
+    "${AGY_ADC_AUTH:-}" "${GEMINI_API_KEY:+1}" "${gw_env:+1}" \
     "${GOOGLE_CLOUD_PROJECT:-}" "${GOOGLE_CLOUD_LOCATION:-}" | tr '\t\r\n' '   '
 }
 
@@ -562,34 +566,76 @@ if command -v agy >/dev/null 2>&1; then
   elif [ "$AGY_TIMED_OUT" -eq 0 ]; then
     # Empty WITHOUT a timeout kill: genuinely no models -> auth/network is the likely cause.
     bad "agy could not list models (not authenticated, or no network)"
-    info "fix: authenticate agy (run \`agy\` interactively, or \`agy acp --login\` over SSH/headless; on macOS SSH, agy 1.5.16+ reuses an unlocked login Keychain and falls back to file-stored OAuth when locked) and check GCP access"
+    info "fix: authenticate agy via a Google Cloud project (\`agy\` -> '2. Use a Google Cloud project', or \`agy acp --login\` over SSH/headless; on macOS SSH, agy 1.5.16+ reuses an unlocked login Keychain and falls back to file-stored OAuth when locked), set AGY_ADC_AUTH=true, or configure {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY"
     info "if agy works interactively but is empty here, suspect a headless/no-TTY hang instead (see above)"
   fi
 fi
 
-# 3. agy GCP & auth-route config
+# 3. agy GCP & auth-route config (Antigravity ToS §6 compliance check)
 SETTINGS="$HOME/.gemini/antigravity-cli/settings.json"
+MPROV=""
 if [ -f "$SETTINGS" ]; then
   PROJ="$(sed -n 's/.*"project"[: ]*"\([^"]*\)".*/\1/p' "$SETTINGS" | head -1)"
   LOC="$(sed -n 's/.*"location"[: ]*"\([^"]*\)".*/\1/p' "$SETTINGS" | head -1)"
   MPROV="$(sed -n 's/.*"modelProvider"[: ]*"\([^"]*\)".*/\1/p' "$SETTINGS" | head -1)"
   ok "agy settings: ${SETTINGS/#$HOME/~}"
   [ -n "$PROJ" ] && info "GCP project: $PROJ   location: ${LOC:-?}"
-  if [ "$MPROV" = "gemini" ]; then
-    if [ -n "${GEMINI_API_KEY:-}" ]; then
-      info "auth route: Gemini API key (modelProvider=gemini, GEMINI_API_KEY set)"
-    else
-      warn "settings.json sets modelProvider=\"gemini\", but GEMINI_API_KEY is not set in this environment"
-      info "fix: export GEMINI_API_KEY=... (agy exits non-zero without it when modelProvider is gemini)"
-    fi
-  fi
 else
   info "no agy settings.json yet (${SETTINGS/#$HOME/~})"
 fi
-case "$(printf '%s' "${AGY_ADC_AUTH:-}" | tr '[:upper:]' '[:lower:]')" in
-  true|1|yes) info "auth route: Vertex AI Application Default Credentials (AGY_ADC_AUTH=${AGY_ADC_AUTH})" ;;
+AUTH_LINE="$(agy_detect_auth_route "" 2>/dev/null || true)"
+AUTH_ROUTE=""; AUTH_CONF=""; AUTH_SRC=""
+IFS=$'\t' read -r AUTH_ROUTE AUTH_CONF AUTH_SRC <<EOF
+$AUTH_LINE
+EOF
+case "$AUTH_ROUTE" in
+  gateway)
+    ok "auth route: Enterprise LLM Gateway ($AUTH_SRC, compliant)" ;;
+  adc)
+    ok "auth route: Vertex AI Application Default Credentials (AGY_ADC_AUTH=${AGY_ADC_AUTH}, compliant)" ;;
+  gemini_api_key)
+    if [ -n "${GEMINI_API_KEY:-}" ]; then
+      ok "auth route: Gemini API key (modelProvider=gemini, GEMINI_API_KEY set, compliant)"
+    else
+      warn "settings.json sets modelProvider=\"gemini\", but GEMINI_API_KEY is not set in this environment"
+      info "fix: export GEMINI_API_KEY=... (agy exits non-zero without it when modelProvider is gemini)"
+    fi ;;
+  gcp)
+    ok "auth route: Google Cloud OAuth ($AUTH_SRC, compliant)" ;;
+  wif)
+    ok "auth route: Workload Identity Federation ($AUTH_SRC, compliant)" ;;
+  consumer)
+    if [ "$AUTH_CONF" = "high" ]; then
+      if [ -n "$MODELS" ] || [ "$AUTH_SRC" = "oauth_token_file" ]; then
+        if agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
+          warn "auth route: Consumer OAuth detected ($AUTH_SRC) — bypassed by AGY_ALLOW_CONSUMER_OAUTH=${AGY_ALLOW_CONSUMER_OAUTH}"
+          info "driving agy from Claude Code under Consumer OAuth breaches Antigravity ToS §6 (https://antigravity.google/terms) and may trigger HTTP 403 / account restrictions"
+        else
+          bad "auth route: Consumer OAuth detected ($AUTH_SRC) — blocked under Antigravity ToS §6"
+          info "driving agy from third-party agents (Claude Code) under consumer plans (Free, Google AI Pro/Ultra, or Google Workspace signed in via '1. Google OAuth') is prohibited (https://antigravity.google/terms, https://antigravity.google/docs/faq)"
+        fi
+        info "fix: switch to '2. Use a Google Cloud project' (PayGo / Gemini Enterprise), export AGY_ADC_AUTH=true, set {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY, or use https://github.com/google-gemini/gemini-api-cli"
+      else
+        info "prior Consumer OAuth onboarding history found ($AUTH_SRC), but agy is not currently authenticated — when signing in, choose '2. Use a Google Cloud project' instead of '1. Google OAuth'"
+      fi
+    fi ;;
+  unknown_oauth)
+    warn "auth route: OAuth login detected ($AUTH_SRC), but consumer vs. Google Cloud auth method could not be determined"
+    info "delegations will not block on ambiguous state; verify you signed in via '2. Use a Google Cloud project' (PayGo / Gemini Enterprise), AGY_ADC_AUTH=true, or {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY" ;;
 esac
-[ -n "${AGY_GATEWAY_URL:-}" ] && info "auth route: Enterprise LLM Gateway (AGY_GATEWAY_URL=${AGY_GATEWAY_URL})"
+if [ -n "${GEMINI_API_KEY:-}" ] && [ "$AUTH_ROUTE" != "gemini_api_key" ] && [ "$MPROV" != "gemini" ]; then
+  warn "GEMINI_API_KEY is set, but ${SETTINGS/#$HOME/~} does not set \"modelProvider\": \"gemini\""
+  info "agy ignores GEMINI_API_KEY on its own (https://antigravity.google/docs/install) — add {\"modelProvider\": \"gemini\"} to settings.json to route via API key"
+fi
+if [ -n "${AGY_ADC_AUTH:-}" ] && [ "$AUTH_ROUTE" != "adc" ] && [ "$AUTH_ROUTE" != "gateway" ]; then
+  adc_lc="$(printf '%s' "$AGY_ADC_AUTH" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  case "$adc_lc" in
+    ''|false|0|off|no) ;;
+    *)
+      warn "AGY_ADC_AUTH='${AGY_ADC_AUTH}' is not recognized by agy (accepted values: true, 1, on — not 'yes')"
+      info "fix: export AGY_ADC_AUTH=true" ;;
+  esac
+fi
 if MDM_OUT="$(inspect_admin_settings)"; then
   while IFS=$'\t' read -r mkind mmsg; do
     [ -n "$mmsg" ] || continue

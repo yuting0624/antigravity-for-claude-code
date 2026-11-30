@@ -64,7 +64,8 @@
 #       --print-command              Print the resolved agy command and exit (dry run; skips agy --help probe)
 #   -h, --help                       Show this help
 #
-# Exit codes: 0 ok | 1 usage | 2 agy failed | 3 empty | 10 quota | 11 auth | 12 timeout
+# Exit codes: 0 ok | 1 usage | 2 agy failed | 3 empty | 10 quota / prepaid balance
+#             | 11 auth / Consumer OAuth blocked (ToS §6) / runtime ToS 403 | 12 timeout
 #             |    (agy's own, the wall-clock guard, or — agy 1.1.28+ — a --print-timeout that
 #             |    expired mid-turn or while waiting on background tasks: agy 1.1.28–1.4.x returns
 #             |    the PARTIAL reply with rc 0, and agy 1.5.0+ exits 3 with finished_reason /
@@ -95,9 +96,12 @@ set -euo pipefail
 
 # Claude Code injects userConfig options as CLAUDE_PLUGIN_OPTION_* into HOOKS only,
 # never into Bash-tool subshells (#101). Load them from settings.json when unset.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/plugin-options.sh
-. "$(cd "$(dirname "$0")" && pwd)/lib/plugin-options.sh"
+. "$SCRIPT_DIR/lib/plugin-options.sh"
 load_plugin_options
+# shellcheck source=lib/auth-check.sh
+. "$SCRIPT_DIR/lib/auth-check.sh"
 
 TIER="${CLAUDE_PLUGIN_OPTION_DEFAULT_TIER:-flash}"
 TIMEOUT=""
@@ -169,16 +173,17 @@ tier_cache_file() {
 }
 
 tier_cache_key() {
-  local bin app oauth_present="0"
+  local bin app oauth_present="0" gw_env=""
   bin="$(command -v agy 2>/dev/null || true)"
   app="$HOME/.gemini/antigravity-cli"
   [ -s "$app/antigravity-oauth-token" ] && oauth_present="1"
-  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \
+  gw_env="${AGY_LLM_GATEWAY_URL:-${AGY_GATEWAY_URL:-}}"
+  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
     "$bin" "$(file_stat_sig "$bin")" \
     "$oauth_present" \
     "$(file_content_sig "$app/settings.json")" \
     "$(file_content_sig "$app/cache/onboarding.json")" \
-    "${AGY_ADC_AUTH:-}" "${GEMINI_API_KEY:+1}" \
+    "${AGY_ADC_AUTH:-}" "${GEMINI_API_KEY:+1}" "${gw_env:+1}" \
     "${GOOGLE_CLOUD_PROJECT:-}" "${GOOGLE_CLOUD_LOCATION:-}" | tr '\t\r\n' '   '
 }
 
@@ -842,6 +847,22 @@ if [ -n "$EFFORT" ]; then
   fi
 fi
 
+# Pre-flight Consumer OAuth ToS §6 guard (skipped on --print-command dry runs).
+# Fail-closed ONLY on high-confidence Consumer OAuth (`consumer` + `high`); ambiguous
+# (`unknown_oauth`) and fresh (`unknown`) states pass through without false positives.
+if [ "$PRINT_CMD" -ne 1 ] && ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
+  AUTH_LINE="$(agy_detect_auth_route "$CUSTOM_SETTINGS" || true)"
+  AUTH_ROUTE=""; AUTH_CONF=""; AUTH_SRC=""
+  IFS=$'\t' read -r AUTH_ROUTE AUTH_CONF AUTH_SRC <<EOF
+$AUTH_LINE
+EOF
+  if [ "$AUTH_ROUTE" = "consumer" ] && [ "$AUTH_CONF" = "high" ]; then
+    agy_print_consumer_oauth_block "agy-delegate" "$AUTH_SRC"
+    signal CONSUMER_OAUTH_BLOCKED "Consumer OAuth detected (${AUTH_SRC}) — switch to GCP / Vertex ADC / Gemini API key (Antigravity ToS §6)"
+    exit 11
+  fi
+fi
+
 # WSL gotcha: agy reads --add-dir over the /mnt/* Windows mount via a slow 9p bridge.
 if on_wsl; then
   for d in "${ADD_DIRS[@]:-}"; do
@@ -1310,13 +1331,20 @@ $blob"
   fi
   shopt -s nocasematch
   case "$blob" in
-    *quota*|*"rate limit"*|*"resource exhausted"*|*"credits balance is too low"*|\
-    *"insufficient credits"*|*"spend cap"*|*"spend cap breached"*|*monetization_denied*|\
-    *"individual quota reached"*|*"ai.studio/spend"*|*"billing#prepay"*)
-      shopt -u nocasematch; signal QUOTA_EXHAUSTED "agy quota / rate limit / spend cap"; exit 10 ;;
+    *"violation of terms of service"*|*"terms of service violation"*)
+      shopt -u nocasematch
+      echo "agy-delegate: blocked by Antigravity Terms of Service (HTTP 403) — Consumer OAuth is not supported inside third-party agents (https://antigravity.google/terms §6). Switch to a Google Cloud project ('2. Use a Google Cloud project'), Vertex AI ADC (AGY_ADC_AUTH=true), Gemini API key ({\"modelProvider\":\"gemini\"} + GEMINI_API_KEY), or https://github.com/google-gemini/gemini-api-cli." >&2
+      signal TOS_BLOCKED "Antigravity Terms of Service 403 — switch from Consumer OAuth to GCP / Vertex ADC / Gemini API key"
+      exit 11 ;;
+    *quota*|*"rate limit"*|*"resource exhausted"*|*resource_exhausted*|\
+    *"prepaid balance is insufficient"*|*"prepaid wallet"*|*prepaid_balance_exhausted*|\
+    *"credits balance is too low"*|*"insufficient credits"*|*"spend cap"*|\
+    *"spend cap breached"*|*monetization_denied*|*"individual quota reached"*|\
+    *"ai.studio/spend"*|*"billing#prepay"*)
+      shopt -u nocasematch; signal QUOTA_EXHAUSTED "agy quota / rate limit / spend cap / prepaid balance"; exit 10 ;;
     *unauthenticated*|*unauthorized*|*"sign in"*|*"please authenticate"*|*reauth*|\
     *"gemini_api_key environment variable is not set"*|*"authentication required"*)
-      shopt -u nocasematch; signal AUTH_REQUIRED "agy not authenticated — run \`agy\` or \`agy acp --login\` (or set GEMINI_API_KEY)"; exit 11 ;;
+      shopt -u nocasematch; signal AUTH_REQUIRED "agy not authenticated — sign in via a Google Cloud project, set AGY_ADC_AUTH=true, or set modelProvider:gemini + GEMINI_API_KEY"; exit 11 ;;
     *"timed out"*|*"deadline exceeded"*|*"--print-timeout expired"*|*"timeout waiting for cascade"*)
       shopt -u nocasematch; signal TIMEOUT "agy print-timeout / deadline exceeded"; exit 12 ;;
   esac

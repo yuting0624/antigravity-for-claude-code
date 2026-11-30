@@ -2,7 +2,51 @@
 
 Symptom-first guide to every problem reported so far. **Start by running `agy-doctor`**
 (or `/antigravity:setup` inside Claude Code) — it diagnoses most of the below and prints
-the plugin version, agy version/auth state, and platform warnings.
+the plugin version, agy version/auth route, and platform warnings.
+
+---
+
+## exit 11: Consumer OAuth blocked (`CONSUMER_OAUTH_BLOCKED`) or Terms of Service 403 (`TOS_BLOCKED`)
+
+**Cause:** Per [Antigravity Additional Terms §6](https://antigravity.google/terms), the
+[Antigravity FAQ](https://antigravity.google/docs/faq), and
+[Google AI Forum #200310](https://discuss.ai.google.dev/t/can-i-use-my-antigravity-subscription-with-my-own-orchestrator-personal-use-my-pc-only/200310),
+driving `agy` from a third-party coding agent such as Claude Code under a **consumer
+Antigravity login** (Free, Google AI Pro / Ultra, or a **Google Workspace account signed
+in via `1. Google OAuth`**) is prohibited — even on a single personal machine with an
+unmodified `agy` binary — and can trigger automated HTTP 403 / account restrictions.
+
+Since **`v0.32.0`**, `agy-delegate` and `agy-handoff` inspect auth metadata without
+reading OS Keychain secrets and fail closed with **`exit 11`** (`AGY_SIGNAL
+CONSUMER_OAUTH_BLOCKED`) before invoking `agy` whenever high-confidence Consumer OAuth is
+detected. Runtime HTTP 403 `"violation of Terms of Service"` errors also classify as
+non-retryable **`exit 11`** (`TOS_BLOCKED`).
+
+**Fix (pick any ToS-compliant route):**
+1. **Google Cloud project OAuth (Pay As You Go or Gemini Enterprise):**
+   Run `agy` interactively → `/logout` → choose **`2. Use a Google Cloud project`** →
+   **`1. Continue with Google Cloud`** → **`2. Pay As You Go`** or **`1. Subscriptions`**
+   (Gemini Enterprise).
+2. **Vertex AI Application Default Credentials (headless / VM / CI):**
+   ```bash
+   gcloud auth application-default login   # or use an attached GCP VM service account
+   export AGY_ADC_AUTH=true                # accepted values: true, 1, on (not "yes")
+   export GOOGLE_CLOUD_PROJECT=<your-gcp-project-id>
+   export GOOGLE_CLOUD_LOCATION=global
+   ```
+3. **Gemini API key** (governed by the [Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms) rather than Antigravity ToS §6; standard API terms such as Unpaid vs. Paid data handling, EEA/UK/CH Paid requirement, and non-distillation / key security still apply):
+   Add `{"modelProvider": "gemini"}` to `~/.gemini/antigravity-cli/settings.json` **and**
+   export `GEMINI_API_KEY=<key>`. Per [Antigravity CLI install docs](https://antigravity.google/docs/install),
+   setting `GEMINI_API_KEY` alone without `"modelProvider": "gemini"` has no effect — `agy`
+   continues using OAuth, and `agy-doctor` warns explicitly when it sees that trap.
+4. **Lightweight stateless API-key calls without GCP setup:**
+   Use the official [`google-gemini/gemini-api-cli`](https://github.com/google-gemini/gemini-api-cli)
+   (`gemini-api install-skill --agent claude-code`).
+
+*(Human-only escape hatch: `export AGY_ALLOW_CONSUMER_OAUTH=1` in your shell or
+`~/.claude/settings.json` `env` bypasses the pre-flight block if you explicitly accept the
+ToS §6 risk. It is intentionally environment-only — never a CLI flag — so Claude and the
+`antigravity-delegate` subagent cannot bypass the guard automatically.)*
 
 ---
 
@@ -118,7 +162,7 @@ whether the run admits it ([#10](https://github.com/yuting0624/antigravity-for-c
   (measured on 1.2.0). The wrapper reads that first and says `denied: write_file` in its
   message and in `AGY_SIGNAL`. 1.1.28 also made URL reads ask first, so a fetch without a
   grant is denied the same way (`read_url`; the narrow rule is `read_url(<target>)`)
-- **1.5.7 onward (`Auto` mode default when OS sandbox is active, per `agy` release notes):** unflagged `agy` defaults to **`Auto` mode**, which auto-approves workspace edits and vetted/sandboxed commands (`1.5.7+`), outside-workspace `read_file` (`1.5.14+`), and outside-workspace VCS-repository or additive `write_file`/`edit_file` (`1.5.16+`), while still denying unvetted/destructive commands and non-VCS non-additive outside writes (exit `15`). Conversely, if you want a workspace read-only run on `1.5.7+`, pass **`--read-only`** (`agentMode: ""`, `allowNonWorkspaceAccess: false`, `request-review`, `ask: ["write_file(*)","command(*)"]`; incompatible with `--yolo`, `--settings`, or `--mode accept-edits|auto` — measured on Linux with `agy 1.5.16` to deny external-Git `write_file` and non-workspace host `read_file` with exit `15` even when `settings.json` sets `"allowNonWorkspaceAccess": true`, though `agy` still permits `read_file` under `/tmp`)
+- **1.5.7 onward (`Auto` mode default when OS sandbox is active, per `agy` release notes):** unflagged `agy` defaults to **`Auto` mode**, which auto-approves workspace edits and vetted/sandboxed commands (`1.5.7+`), outside-workspace `read_file` (`1.5.14+`), and outside-workspace VCS-repository or additive `write_file`/`edit_file` (`1.5.16+`), while still denying unvetted/destructive commands and non-VCS non-additive outside writes (exit `15`). On **`agy 1.5.19+`**, when `-p --mode auto` cannot initialize the OS sandbox — for example on Linux hosts with `kernel.apparmor_restrict_unprivileged_userns = 1` (unconfined process), `user.max_user_namespaces = 0`, or `kernel.unprivileged_userns_clone = 0` — `agy` emits `warning: --mode auto is not available: <reason>; continuing in the default mode.` on stderr and runs in the default permission mode instead (so ungranted writes/commands may be denied with exit `15` unless covered by `permissions.allow`, `--mode accept-edits`, or `--yolo`). Conversely, if you want a workspace read-only run on `1.5.7+`, pass **`--read-only`** (`agentMode: ""`, `allowNonWorkspaceAccess: false`, `request-review`, `ask: ["write_file(*)","command(*)"]`; incompatible with `--yolo`, `--settings`, or `--mode accept-edits|auto` — measured on Linux with `agy 1.5.16` to deny external-Git `write_file` and non-workspace host `read_file` with exit `15` even when `settings.json` sets `"allowNonWorkspaceAccess": true`, though `agy` still permits `read_file` under `/tmp`)
 
 **Fix:**
 - **For a file write, add an allow-rule — the narrower fix.** In
@@ -160,12 +204,12 @@ On classifiable failures the wrapper prints a machine-readable line to stderr:
 |---|---|---|
 | 0 | success | — |
 | 1 | usage error (incl. conflicting flags such as `--read-only`/`--allow-url` combined with `--yolo`, `--settings`, or `--mode accept-edits|auto`, or `-c`/`--continue` combined with `-r`/`--resume`/`--conversation`) | fix the conflicting or invalid flags (`agy-delegate --help`) |
-| 2 | agy failed (unclassified, incl. `agy 1.5.11+` `error: ... not available with a Gemini API key` on commands unsupported under `GEMINI_API_KEY`) | read the stderr it relayed |
+| 2 | agy failed (unclassified, incl. `agy 1.5.11+` `error: ... not available with a Gemini API key` on commands unsupported under `GEMINI_API_KEY`, and `agy 1.5.20+` fail-fast `conversation "<id>" not found` when `-r`/`--resume`/`--conversation` names an unknown or cleaned ID instead of silently starting a fresh conversation) | read the stderr it relayed (for unknown `-r` IDs, check `agy conversations list` or drop `-r`) |
 | 3 | agy returned empty output | retry; check model availability (`agy models`). Before agy 1.1.18 a dropped agent stream also landed here as a false clean success; from 1.1.18 it exits non-zero (exit 2 here) — per agy's changelog, not reproduced |
 | 4 | verification still failing after the allowed fix-ups (`agy-handoff` only) | read the failing verification output in the report; re-run with a sharper requirement or take over |
 | 6 | a named `--tests` file was modified by the executor (`agy-handoff` only) | reject the result (`git checkout -- <tests>`) and re-run stating why the test is right |
-| 10 | quota / rate limit (incl. Google AI credits, Vertex / Gemini API spend-cap or prepay exhaustion on agy ≥ 1.2.12; since `agy 1.5.10`, transient rate limits back off up to `4m` while spend-cap and enterprise weekly-quota exhaustion fail immediately without retrying) | wait or top up credits / raise spend cap, then resume the same conversation with `--continue` (or `-r <id>` / `--resume <id>`) |
-| 11 | not authenticated (incl. `"modelProvider": "gemini"` in `settings.json` without `GEMINI_API_KEY`) | run `agy` once interactively (or `agy acp --login` over SSH; on macOS over SSH, `agy 1.5.16+` reuses an unlocked login Keychain and falls back to `~/.gemini/antigravity-cli/antigravity-oauth-token` when locked) to sign in, or export `GEMINI_API_KEY` |
+| 10 | quota / rate limit (incl. Google AI credits, Vertex / Gemini API spend-cap or prepay exhaustion on agy ≥ 1.2.12, and `agy 1.5.17+` Gemini Enterprise prepaid wallet exhaustion `"Your organization's prepaid balance is insufficient..."` / `RESOURCE_EXHAUSTED`; since `agy 1.5.10`, transient rate limits back off up to `4m` while spend-cap, prepaid-balance, and enterprise weekly-quota exhaustion fail immediately without retrying) | wait or top up credits / prepaid balance / raise spend cap, then resume the same conversation with `--continue` (or `-r <id>` / `--resume <id>`) |
+| 11 | auth / ToS blocked — `AUTH_REQUIRED` (not signed in, or `"modelProvider": "gemini"` without `GEMINI_API_KEY`), pre-flight `CONSUMER_OAUTH_BLOCKED` (`v0.32.0+` fail-closed guard on Consumer OAuth / Workspace `1. Google OAuth`), or runtime HTTP 403 `TOS_BLOCKED` (`"violation of Terms of Service"`, non-retryable) | switch to a ToS-compliant route: `agy` → `/logout` → `2. Use a Google Cloud project` (or `agy acp --login` over SSH; on macOS over SSH, `agy 1.5.16+` reuses an unlocked login Keychain and falls back to `~/.gemini/antigravity-cli/antigravity-oauth-token` when locked), export `AGY_ADC_AUTH=true`, or set `{"modelProvider": "gemini"}` + `GEMINI_API_KEY` (see the `exit 11` section above) |
 | 12 | timeout (agy's own, the wall-clock guard, or — agy 1.1.28+ — a `--print-timeout` that expired mid-turn or while waiting on background tasks: agy 1.1.28–1.4.x returns the **partial** reply with rc 0, and agy 1.5.0+ exits 3 with `finished_reason: "print_timeout"` / `AGY_ERROR` `"reason":"print_timeout"`; the wrapper prints any partial reply and exits 12. Note `agy 1.5.10+` raises rate-limit retry backoff up to `4m` and silent-thinking stream idle timeout to `10m`, which can exceed the `5m` read-run default — pass `--timeout 15m` when needed, and on `agy 1.5.15+` use `AGY_CLI_AUTO_COMPACT_OVERRIDE` — raw tokens, `K`/`M`, or `%` — to tune automatic context compaction. In `agy-handoff`, exit 12 is returned when an executor call timed out and verification also failed — if the tests pass despite a timed-out turn, `agy-handoff` exits 0. Not a timeout: a complete JSON `SUCCESS` reply after which agy never exits — agy 1.4.4, [antigravity-cli#1313](https://github.com/google-antigravity/antigravity-cli/issues/1313) — is printed, warned about on stderr, and exits 0 once the wall-clock guard kills agy) | raise `--timeout` (e.g. `--timeout 15m`), narrow the task, or `--continue` / `-r <id>` the same conversation; on Windows see the hang section above |
 | 13 | agy not on PATH | install the Antigravity CLI |
 | 14 | model unavailable | the `--model` / `tier_*` / `default_model` name isn't in `agy models` or isn't entitled in this plan/project/location (agy ≥ 1.1.2 hard-fails instead of silently downgrading). An **unremapped** `--tier pro`, `--tier flash`, or `--tier flash-lo` (`lite`) automatically resolves plan-entitled fallbacks (`pro`: Neon → Carbon → Argon → `Gemini 3.1 Pro` → `Gemini 3.1 Pro (High)` → `Gemini 3.1 Pro (Low)` → Hydrogen → `Gemini 3.8 Flash (High)`; `flash`: Hydrogen → `Gemini 3.8 Flash (High)` → `Gemini 3.7 Flash (High)` → `Gemini 3.6 Flash (High)` → `Gemini 3.5 Flash`; `flash-lo`: Hydrogen Low → `Gemini 3.8 Flash (Low)` → `Gemini 3.5 Flash Lite` → `Gemini 3.7 Flash (Low)` → `Gemini 3.1 Flash Lite`): on `agy 1.5.x` (primary `Gemini 4 Neon (High/XHigh)` measured manually on Linux with `agy 1.5.14` and `1.5.16`, alongside `Gemini 4 Hydrogen (High/Low/XHigh)`, `Gemini 4 Carbon (High/Medium)`, and `Gemini 4 Argon (High)` via Vertex AI ADC `AGY_ADC_AUTH=true` and the 1-hop `Neon → Carbon (High)` fallback on `agy 1.5.9`), it parses `Available models:` from the error output to jump directly to the first entitled candidate in a single retry (or exit 14 immediately if none match), and caches the resolved model for 6 hours in `~/.cache/antigravity-claude/tier-models-v1.tsv` keyed by `(agy binary stat, OAuth presence bit, settings.json & onboarding.json POSIX cksum, auth env, tier)` (also pre-seeded by `agy-doctor`). Explicit `tier_*` remaps and `--model` never fall back — run `agy models` and fix the name (note: on Consumer OAuth, legacy 3P `Claude Sonnet 4.6`, `Claude Opus 4.6 (Thinking)`, and `GPT-OSS 120B` sunset on **2026-11-30** in favor of paid Pro/Ultra `Claude Sonnet 5.5` / `Claude Opus 5.5`; for Google Workspace accounts missing Gemini 4 under OAuth, see below) |
@@ -196,7 +240,7 @@ command the task never needed.
 
 **Cause** (observed manually on Linux with `agy 1.5.9` by inspecting `antigravity-oauth-token` and CLI logs):
 - Choosing **`1. Google OAuth`** during interactive login stores a consumer OAuth token (`"auth_method": "consumer"` in `~/.gemini/antigravity-cli/antigravity-oauth-token`). Observed on `agy 1.5.9`, consumer OAuth ignores `settings.json`'s `"gcp"` block at runtime (it only pre-fills interactive GCP setup prompts), and Google Workspace accounts cannot subscribe to consumer Google One AI Pro / Ultra plans — so they resolve to Antigravity's starter quota regardless of Google Workspace Admin Console licenses (even Workspace AI add-ons do not unlock Gemini 4 on the consumer OAuth path).
-- Unremapped `--tier flash` / `flash-lo` / `pro` delegations continue to run automatically via the 2-layer fallback (`Gemini 3.8 Flash`), while direct access to primary `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, and `Gemini 4 Argon` requires Google Cloud project auth or Vertex AI ADC.
+- Furthermore, driving `agy` from Claude Code under Consumer OAuth violates [Antigravity Additional Terms §6](https://antigravity.google/terms) (see the **`exit 11` section above**), so since `v0.32.0` `agy-delegate` and `agy-handoff` block Consumer OAuth by default (`exit 11`) instead of silently falling back on a starter consumer token. Direct access to primary `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, and `Gemini 4 Argon` — and ToS-compliant delegation — requires Google Cloud project auth, Vertex AI ADC, or a Gemini API key (`"modelProvider": "gemini"` + `GEMINI_API_KEY`).
 
 **Fix** (pick either — no Google Workspace Admin Console change needed):
 1. **Persistent OAuth login bound to a Google Cloud project (no env vars needed):** run `agy` interactively, run `/logout`, and sign back in selecting **`2. Use a Google Cloud project`** → **`1. Continue with Google Cloud`** → **`2. Pay As You Go`** (bills Vertex AI usage directly to your Google Cloud project; no seat license required) or **`1. Subscriptions`** (if your account holds an active Google Cloud **Gemini Enterprise** license; legacy Gemini Code Assist Standard/Enterprise SKUs do not entitle Antigravity). Confirm your project ID and `global` location — this saves `"auth_method": "gcp"` in `antigravity-oauth-token`.
@@ -228,6 +272,30 @@ command the task never needed.
 **Fix:** re-run with `--digest` (appends a digest-only output contract to the prompt), or
 have agy summarize before you ingest. Tune the threshold via the `digest_warn_chars`
 plugin option; `0` disables the warning.
+
+---
+
+## Managing conversation storage (`agy conversations list | clean | compact`)
+
+Since `agy 1.5.15`, `agy` no longer auto-prunes conversations past 500 entries, so
+`~/.gemini/antigravity-cli/conversations/*.db` can grow over time. On **`agy 1.5.19`–`1.5.20`**,
+use the built-in maintenance subcommands:
+
+```bash
+agy conversations list                                      # inspect stored conversation IDs & sizes
+agy conversations compact --dry-run                         # preview SQLite .db compaction (agy >= 1.5.20)
+agy conversations compact --yes                             # compact .db files; originals move to conversations_precompact/
+agy conversations compact --undo <id>                       # restore a compacted conversation from backup
+agy conversations compact --delete-backups --yes            # remove conversations_precompact/ backups once verified
+agy conversations clean --dry-run --older-than 30d          # preview pruning (--keep-recent, --min-size, or IDs)
+```
+
+- **Safe for `agy-trace`:** per `agy 1.5.19`–`1.5.20`, both `compact` and `clean` leave
+  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` untouched,
+  so `agy-trace --audit <id>` keeps working after cleanup.
+- **Resuming cleaned IDs:** on `agy ≥ 1.5.20`, passing `-r` / `--resume` / `--conversation <id>`
+  for a deleted conversation fails fast with `conversation "<id>" not found` (wrapper `exit 2`,
+  no tier fallback) instead of silently starting a fresh conversation.
 
 ---
 

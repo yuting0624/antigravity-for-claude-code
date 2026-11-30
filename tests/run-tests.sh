@@ -13,9 +13,15 @@ DELEGATE="$ROOT/scripts/agy-delegate.sh"
 MEASURE="$ROOT/scripts/measure-session.py"
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-# Isolate from the developer's ~/.claude/settings.json so load_plugin_options (#101)
-# never leaks host pluginConfigs into unit tests.
+# Isolate from the developer's ~/.claude/settings.json, ~/.gemini/antigravity-cli/*,
+# host MDM admin_settings.json, and auth env vars so host credentials/config never
+# leak into unit tests.
 export CLAUDE_CONFIG_DIR="$TMP/claude-config"
+export HOME="$TMP/home"
+mkdir -p "$HOME"
+export AGY_ADMIN_SETTINGS_PATH="$TMP/nonexistent-admin-settings.json"
+unset AGY_ADC_AUTH AGY_LLM_GATEWAY_URL AGY_GATEWAY_URL GEMINI_API_KEY \
+      AGY_ALLOW_CONSUMER_OAUTH AGY_CLI_FORCE_FILE_TOKEN_STORAGE
 # SKIP is separate from PASS on purpose: a check that could not run is not a check that
 # passed. The CHANGELOG-placement gate needs a PR base, so it is skipped on a local run
 # and on push, and counting it green there would hide the fact that nothing judged it.
@@ -326,6 +332,36 @@ case "${STUB_MODE:-text}" in
     echo 'no output produced — a tool required the "write_file" permission that headless mode cannot prompt for, so it was auto-denied. Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.' >&2
     printf '{"conversation_id":"c-prec","status":"SUCCESS","response":"","usage":{"input_tokens":10,"output_tokens":2,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":12},"denied_actions":[{"action":"mcp_tool","display_name":"McpTool"}]}'
     exit 0 ;;
+  # v0.32.0: runtime ToS 403, agy 1.5.17+ prepaid wallet exhaustion, agy 1.5.20 unknown -r fail-fast
+  tos_403)
+    echo 'error: HTTP 403 Forbidden: This service has been disabled in this account for violation of Terms of Service' >&2
+    printf '{"conversation_id":"c-tos","status":"ERROR","response":"","error":"This service has been disabled in this account for violation of Terms of Service","usage":{}}'
+    exit 3 ;;
+  tos_403_alt)
+    echo 'Error: 403 Terms of Service violation' >&2
+    exit 1 ;;
+  json_reply_mentions_tos)
+    printf '{"conversation_id":"c-tos-ok","status":"SUCCESS","response":"JSONBODY: Antigravity returns HTTP 403 for violation of Terms of Service on consumer logins\n","usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":15}}'
+    exit 0 ;;
+  prepaid_balance_json)
+    printf '%s\n' \
+      "error: Your organization's prepaid balance is insufficient. Contact your administrator to add funds." \
+      'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Your organization'\''s prepaid balance is insufficient.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":false}' >&2
+    printf '{"conversation_id":"c-pp","status":"ERROR","response":"","error":"Your organization'\''s prepaid balance is insufficient. Contact your administrator to add funds.","usage":{}}'
+    exit 3 ;;
+  prepaid_balance_text)
+    echo "error: Your organization's prepaid balance is insufficient. Contact your administrator to add funds." >&2
+    exit 3 ;;
+  prepaid_custom_ui_msg)
+    printf '%s\n' \
+      'error: Billing account requires administrator action.' \
+      'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): PREPAID_BALANCE_EXHAUSTED","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":false}' >&2
+    printf '{"conversation_id":"c-pp2","status":"ERROR","response":"","error":"Billing account requires administrator action.","usage":{}}'
+    exit 3 ;;
+  conv_not_found_json)
+    echo 'error: conversation "missing-conv-id" not found' >&2
+    printf '{"conversation_id":"missing-conv-id","status":"ERROR","response":"","error":"conversation \\"missing-conv-id\\" not found","duration_seconds":0.0002,"num_turns":0,"usage":{},"finished_reason":"error"}'
+    exit 1 ;;
   *)       echo "STUB_OK" ;;
 esac
 STUB
@@ -3277,14 +3313,14 @@ pjson_chk=$(ROOT="$ROOT" python3 - <<'PY'
 import json, os
 pj = json.load(open(os.path.join(os.environ["ROOT"], ".claude-plugin", "plugin.json")))
 uc = pj["userConfig"]
-assert pj["version"] == "0.31.3", pj["version"]
+assert pj["version"] == "0.32.0", pj["version"]
 assert uc["timeout"]["default"] == "", uc["timeout"]["default"]
 assert uc["tier_neon"]["default"] == "", uc["tier_neon"]["default"]
 assert uc["tier_carbon"]["default"] == "", uc["tier_carbon"]["default"]
 print("OK")
 PY
 )
-check "plugin.json 0.31.3 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
+check "plugin.json 0.32.0 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
 
 # 2. Issue #123 Item 1: CLI flag / option errors -> exit 16 CLI_FLAG_ERROR (never exit 15 or 12)
 fl1_out=$(STUB_MODE=flag_undef_singular "$DELEGATE" "hi" 2>&1); fl1_rc=$?
@@ -3628,6 +3664,321 @@ STUB
 chmod +x "$DOC_UNAUTH/agy"
 doc_kc_out="$(HOME="$DOC159_H" PATH="$DOC_UNAUTH:$PATH" bash "$ROOT/scripts/doctor.sh" 2>&1 || true)"
 check "doctor unauthenticated hint notes agy 1.5.16+ macOS SSH unlocked Keychain reuse" 0 0 "unlocked login Keychain" "$doc_kc_out"
+
+echo "== v0.32.0 Consumer OAuth ToS §6 Guard & agy 1.5.17–1.5.20 Catch-Up =="
+
+# Helper to invoke agy_detect_auth_route cleanly in an isolated subshell
+detect_route() { # $1=home, $2=custom_settings (optional), env vars passed by caller
+  HOME="$1" bash -c '. "$2/scripts/lib/auth-check.sh"; agy_detect_auth_route "${3:-}"' _ "$1" "$ROOT" "${2:-}"
+}
+
+# 1. scripts/lib/auth-check.sh state machine & precedence matrix
+AH_EMPTY="$TMP/ah-empty"; mkdir -p "$AH_EMPTY"
+r="$(detect_route "$AH_EMPTY")"
+check "auth-check: fresh empty HOME -> unknown/none" 0 0 "$(printf 'unknown\tnone\tnone')" "$r"
+
+# Consumer file token
+AH_CONS="$TMP/ah-cons"; mkdir -p "$AH_CONS/.gemini/antigravity-cli/cache"
+printf '{"token":{"access_token":"redacted-test"},"auth_method":"consumer"}\n' \
+  > "$AH_CONS/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(detect_route "$AH_CONS")"
+check "auth-check: consumer file token -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+# Legacy file token fixture without top-level "token" dict -> ignored (unknown/none)
+AH_LEG="$TMP/ah-legacy"; mkdir -p "$AH_LEG/.gemini/antigravity-cli"
+printf '{"access_token":"tok1","auth_method":"consumer"}\n' \
+  > "$AH_LEG/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(detect_route "$AH_LEG")"
+check "auth-check: legacy token fixture without token dict -> unknown/none" 0 0 "$(printf 'unknown\tnone\tnone')" "$r"
+
+# Empty token dict -> ignored
+AH_ETOK="$TMP/ah-empty-tok"; mkdir -p "$AH_ETOK/.gemini/antigravity-cli"
+printf '{"token":{},"auth_method":"consumer"}\n' \
+  > "$AH_ETOK/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(detect_route "$AH_ETOK")"
+check "auth-check: empty token dict -> unknown/none" 0 0 "$(printf 'unknown\tnone\tnone')" "$r"
+
+# GCP & WIF file tokens
+AH_GCP="$TMP/ah-gcp"; mkdir -p "$AH_GCP/.gemini/antigravity-cli"
+printf '{"token":{"access_token":"redacted-test"},"auth_method":"gcp"}\n' \
+  > "$AH_GCP/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(detect_route "$AH_GCP")"
+check "auth-check: gcp file token -> gcp/high" 0 0 "$(printf 'gcp\thigh\toauth_token_file')" "$r"
+
+AH_WIF="$TMP/ah-wif"; mkdir -p "$AH_WIF/.gemini/antigravity-cli"
+printf '{"token":{"access_token":"redacted-test"},"auth_method":"consumer","wif_provider":"projects/123/locations/global/workloadIdentityPools/p/providers/pr"}\n' \
+  > "$AH_WIF/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(detect_route "$AH_WIF")"
+check "auth-check: non-empty wif_provider -> wif/high" 0 0 "$(printf 'wif\thigh\toauth_token_file')" "$r"
+
+# Synced-dotfile conflict: consumer file token + onboarding previousAuthMethod=gcp -> downgraded to unknown_oauth/low
+AH_CONF="$TMP/ah-conflict"; mkdir -p "$AH_CONF/.gemini/antigravity-cli/cache"
+printf '{"token":{"access_token":"redacted-test"},"auth_method":"consumer"}\n' \
+  > "$AH_CONF/.gemini/antigravity-cli/antigravity-oauth-token"
+printf '{"previousAuthMethod":"gcp"}\n' > "$AH_CONF/.gemini/antigravity-cli/cache/onboarding.json"
+r="$(detect_route "$AH_CONF")"
+check "auth-check: consumer file token + onboarding previousAuthMethod=gcp -> unknown_oauth/low" 0 0 "$(printf 'unknown_oauth\tlow\toauth_token_file_conflict')" "$r"
+
+# Precedence over consumer file token: MDM gateway > env gateway > user config gateway > ADC > modelProvider:gemini
+cat > "$TMP/ah-mdm-on.json" <<'JSON'
+{
+  // MDM gateway active
+  "gateway": {"url": "https://gw.example.internal"}
+}
+JSON
+r="$(AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-on.json" detect_route "$AH_CONS")"
+check "auth-check: MDM gateway overrides consumer token -> gateway/high" 0 0 "$(printf 'gateway\thigh\tadmin_settings')" "$r"
+
+cat > "$TMP/ah-mdm-off.json" <<'JSON'
+{"gateway": {"url": "https://gw.example.internal", "enabled": false}}
+JSON
+AH_GW_CFG="$TMP/ah-gw-cfg"; mkdir -p "$AH_GW_CFG/.gemini/config" "$AH_GW_CFG/.gemini/antigravity-cli"
+printf '{"gateway":{"url":"https://user-gw.example"}}\n' > "$AH_GW_CFG/.gemini/config/config.json"
+printf '{"token":{"access_token":"redacted-test"},"auth_method":"consumer"}\n' \
+  > "$AH_GW_CFG/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-off.json" AGY_LLM_GATEWAY_URL="https://env-gw.example" detect_route "$AH_GW_CFG")"
+check "auth-check: MDM gateway.enabled=false disables env & user config gateway -> falls through to consumer" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+r="$(AGY_LLM_GATEWAY_URL="https://env-gw.example" detect_route "$AH_CONS")"
+check "auth-check: env gateway overrides consumer token -> gateway/high" 0 0 "$(printf 'gateway\thigh\tenv')" "$r"
+
+r="$(AGY_GATEWAY_URL="https://legacy-gw.example" detect_route "$AH_CONS")"
+check "auth-check: legacy AGY_GATEWAY_URL overrides consumer token -> gateway/high" 0 0 "$(printf 'gateway\thigh\tenv')" "$r"
+
+r="$(detect_route "$AH_GW_CFG")"
+check "auth-check: user config.json gateway overrides consumer token -> gateway/high" 0 0 "$(printf 'gateway\thigh\tuser_config')" "$r"
+
+printf '{"gateway":{"url":"https://user-gw.example","enabled":false}}\n' > "$AH_GW_CFG/.gemini/config/config.json"
+r="$(detect_route "$AH_GW_CFG")"
+check "auth-check: user config.json gateway.enabled=false falls through to consumer" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+# AGY_ADC_AUTH: true|1|on (trimmed, case-insensitive) — NOT yes!
+for _tv in "true" "1" "on" "  ON  " "TrUe"; do
+  r="$(AGY_ADC_AUTH="$_tv" detect_route "$AH_CONS")"
+  check "auth-check: AGY_ADC_AUTH='$_tv' -> adc/high" 0 0 "$(printf 'adc\thigh\tAGY_ADC_AUTH')" "$r"
+done
+r="$(AGY_ADC_AUTH="yes" detect_route "$AH_CONS")"
+check "auth-check: AGY_ADC_AUTH='yes' is NOT accepted by agy -> falls through to consumer" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+# modelProvider:"gemini" via inline --settings, file --settings, and settings.json; bare GEMINI_API_KEY does NOT bypass
+r="$(detect_route "$AH_CONS" '{"modelProvider":"gemini"}')"
+check "auth-check: inline --settings modelProvider=gemini -> gemini_api_key/high" 0 0 "$(printf 'gemini_api_key\thigh\t--settings')" "$r"
+
+printf '{"modelProvider":"gemini"}\n' > "$TMP/custom-gemini-settings.json"
+r="$(detect_route "$AH_CONS" "$TMP/custom-gemini-settings.json")"
+check "auth-check: file --settings modelProvider=gemini -> gemini_api_key/high" 0 0 "$(printf 'gemini_api_key\thigh\t--settings')" "$r"
+
+AH_GKEY="$TMP/ah-gkey"; mkdir -p "$AH_GKEY/.gemini/antigravity-cli"
+printf '{"modelProvider":"gemini"}\n' > "$AH_GKEY/.gemini/antigravity-cli/settings.json"
+printf '{"token":{"access_token":"redacted-test"},"auth_method":"consumer"}\n' \
+  > "$AH_GKEY/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(detect_route "$AH_GKEY")"
+check "auth-check: settings.json modelProvider=gemini -> gemini_api_key/high" 0 0 "$(printf 'gemini_api_key\thigh\tsettings.json')" "$r"
+
+r="$(detect_route "$AH_GKEY" '{"modelProvider":"other"}')"
+check "auth-check: --settings modelProvider=other overrides settings.json gemini -> consumer" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+r="$(GEMINI_API_KEY="sk-dummy" detect_route "$AH_CONS")"
+check "auth-check: bare GEMINI_API_KEY without modelProvider=gemini -> still consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+# OS Keyring fallback via cache/onboarding.json + cli.log tie-breaker
+AH_ONB="$TMP/ah-onb"; mkdir -p "$AH_ONB/.gemini/antigravity-cli/cache"
+
+printf '{"previousAuthMethod":"gcp","consumerOnboardingComplete":true}\n' > "$AH_ONB/.gemini/antigravity-cli/cache/onboarding.json"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: onboarding previousAuthMethod=gcp beats old consumerOnboardingComplete -> gcp/high" 0 0 "$(printf 'gcp\thigh\tonboarding.json')" "$r"
+
+printf '{"previousAuthMethod":"wif"}\n' > "$AH_ONB/.gemini/antigravity-cli/cache/onboarding.json"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: onboarding previousAuthMethod=wif -> wif/high" 0 0 "$(printf 'wif\thigh\tonboarding.json')" "$r"
+
+printf '{"enterpriseOnboardingComplete":true,"consumerOnboardingComplete":false,"onboardingComplete":false,"previousAuthMethod":""}\n' > "$AH_ONB/.gemini/antigravity-cli/cache/onboarding.json"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: onboarding enterprise-only with empty previousAuthMethod -> gcp/high" 0 0 "$(printf 'gcp\thigh\tonboarding.json')" "$r"
+
+printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"previousAuthMethod":""}\n' > "$AH_ONB/.gemini/antigravity-cli/cache/onboarding.json"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: onboarding consumer-only (OS keyring host) -> consumer/high" 0 0 "$(printf 'consumer\thigh\tonboarding.json')" "$r"
+
+printf '{"onboardingComplete":true}\n' > "$AH_ONB/.gemini/antigravity-cli/cache/onboarding.json"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: legacy onboardingComplete-only -> consumer/high" 0 0 "$(printf 'consumer\thigh\tonboarding.json')" "$r"
+
+# File-only host (keyring-unavailable marker OR AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true|1|on) + absent file token -> unknown/none
+r="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true detect_route "$AH_ONB")"
+check "auth-check: file-only env + absent file token -> unknown/none (logged out)" 0 0 "$(printf 'unknown\tnone\tfile_storage_no_token')" "$r"
+: > "$AH_ONB/.gemini/antigravity-cli/cache/antigravity-keyring-unavailable"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: keyring-unavailable marker + absent file token -> unknown/none (logged out)" 0 0 "$(printf 'unknown\tnone\tfile_storage_no_token')" "$r"
+rm -f "$AH_ONB/.gemini/antigravity-cli/cache/antigravity-keyring-unavailable"
+
+# Mixed history + cli.log tie-breaker
+printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true,"previousAuthMethod":""}\n' > "$AH_ONB/.gemini/antigravity-cli/cache/onboarding.json"
+rm -f "$AH_ONB/.gemini/antigravity-cli/cli.log"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: mixed onboarding with no cli.log -> unknown_oauth/low" 0 0 "$(printf 'unknown_oauth\tlow\tonboarding.json')" "$r"
+
+printf '2026-11-30 INFO applyAuthResult: authMethod=consumer\n2026-11-30 INFO applyAuthResult: authMethod=gcp project=p1\n' > "$AH_ONB/.gemini/antigravity-cli/cli.log"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: mixed onboarding + cli.log latest gcp -> gcp/medium" 0 0 "$(printf 'gcp\tmedium\tcli.log')" "$r"
+
+printf '2026-11-30 INFO applyAuthResult: authMethod=gcp\n2026-11-30 INFO applyAuthResult: authMethod=consumer\n' > "$AH_ONB/.gemini/antigravity-cli/cli.log"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: mixed onboarding + cli.log latest consumer -> consumer/high" 0 0 "$(printf 'consumer\thigh\tcli.log')" "$r"
+
+printf '2026-11-30 INFO applyAuthResult: authMethod=adc\n' > "$AH_ONB/.gemini/antigravity-cli/cli.log"
+r="$(detect_route "$AH_ONB")"
+check "auth-check: mixed onboarding + cli.log adc -> unknown_oauth/low" 0 0 "$(printf 'unknown_oauth\tlow\tonboarding.json')" "$r"
+
+# 2. agy-delegate.sh fail-closed Consumer OAuth guard, opt-out, dry-run, and runtime ToS 403
+CONS_CNT="$TMP/cons-cnt"; rm -f "$CONS_CNT"
+out=$(HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks Consumer OAuth file token -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+check "agy-delegate block message cites GCP/ADC/API-key/gemini-api-cli remediation" 11 "$rc" "gemini-api-cli" "$out"
+if [ -e "$CONS_CNT" ]; then
+  echo "FAIL: agy-delegate invoked agy despite Consumer OAuth block (calls=$(cat "$CONS_CNT"))"; FAIL=$((FAIL+1))
+else echo "ok: agy-delegate makes ZERO agy calls when Consumer OAuth is blocked"; PASS=$((PASS+1)); fi
+
+# --print-command dry run is NOT blocked on Consumer OAuth
+out=$(HOME="$AH_CONS" "$DELEGATE" --print-command "hi" 2>&1); rc=$?
+check "agy-delegate --print-command skips Consumer OAuth block (exit 0)" 0 "$rc" "agy --model" "$out"
+
+# Human-only opt-out AGY_ALLOW_CONSUMER_OAUTH=1|true|on allows (yes does NOT!)
+out=$(HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate allows Consumer OAuth when AGY_ALLOW_CONSUMER_OAUTH=1" 0 "$rc" "STUB_OK" "$out"
+out=$(HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=yes STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate still blocks when AGY_ALLOW_CONSUMER_OAUTH=yes (only 1|true|on)" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+
+# Subagent security gate blocks AGY_ALLOW_CONSUMER_OAUTH=1 env prefix
+out=$(gate_cmd_err 'AGY_ALLOW_CONSUMER_OAUTH=1 agy-delegate "hi"'); rc=$?
+check "gate: blocks AGY_ALLOW_CONSUMER_OAUTH=1 env bypass from delegate subagent" 2 "$rc" "only" "$out"
+
+# Compliant routes pass even when Consumer OAuth file token exists on disk
+out=$(HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate allows AGY_ADC_AUTH=true even when consumer file token exists" 0 "$rc" "STUB_OK" "$out"
+out=$(HOME="$AH_CONS" AGY_ADC_AUTH=yes STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks AGY_ADC_AUTH=yes when consumer file token exists" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(HOME="$AH_CONS" GEMINI_API_KEY="sk-dummy" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks bare GEMINI_API_KEY without modelProvider=gemini" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$DELEGATE" --settings '{"modelProvider":"gemini"}' "hi" 2>&1); rc=$?
+check "agy-delegate allows --settings modelProvider=gemini over consumer token" 0 "$rc" "STUB_OK" "$out"
+
+# OS keyring consumer-only onboarding.json blocks; ambiguous unknown_oauth does NOT block
+AH_ONB_CONS="$TMP/ah-onb-cons"; mkdir -p "$AH_ONB_CONS/.gemini/antigravity-cli/cache"
+printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"previousAuthMethod":""}\n' > "$AH_ONB_CONS/.gemini/antigravity-cli/cache/onboarding.json"
+rm -f "$CONS_CNT"
+out=$(HOME="$AH_ONB_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks OS-keyring consumer-only onboarding.json -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+[ ! -e "$CONS_CNT" ] && { echo "ok: OS-keyring consumer block makes ZERO agy calls"; PASS=$((PASS+1)); } || { echo "FAIL: OS-keyring block invoked agy"; FAIL=$((FAIL+1)); }
+
+AH_ONB_AMB="$TMP/ah-onb-amb"; mkdir -p "$AH_ONB_AMB/.gemini/antigravity-cli/cache"
+printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true,"previousAuthMethod":""}\n' > "$AH_ONB_AMB/.gemini/antigravity-cli/cache/onboarding.json"
+out=$(HOME="$AH_ONB_AMB" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate does NOT block ambiguous unknown_oauth (exit 0)" 0 "$rc" "STUB_OK" "$out"
+
+# Runtime HTTP 403 ToS violation -> exit 11 TOS_BLOCKED (non-retryable); prose mention stays exit 0
+out=$(STUB_JSON_CAPABLE=1 STUB_MODE=tos_403 "$DELEGATE" "hi" 2>&1); rc=$?
+check "runtime ToS 403 ('violation of Terms of Service') -> exit 11 + TOS_BLOCKED" 11 "$rc" '"status":"TOS_BLOCKED"' "$out"
+check "runtime ToS 403 is non-retryable (retry empty)" 11 "$rc" '"retry":""' "$out"
+out=$(STUB_MODE=tos_403_alt "$DELEGATE" "hi" 2>&1); rc=$?
+check "runtime ToS 403 ('Terms of Service violation') -> exit 11 + TOS_BLOCKED" 11 "$rc" '"status":"TOS_BLOCKED"' "$out"
+out=$(STUB_JSON_CAPABLE=1 STUB_MODE=json_reply_mentions_tos "$DELEGATE" "explain tos" 2>/dev/null); rc=$?
+check "model reply quoting 'violation of Terms of Service' stays exit 0" 0 "$rc" "JSONBODY" "$out"
+
+# 3. agy-handoff.sh pre-flight Consumer OAuth guard (BEFORE --background & agy --new-project)
+hreset
+HO_CNT="$TMP/ho-cons-cnt"; rm -f "$HO_CNT" "$TMP/vcount"
+out=$(HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$HO_CNT" STUB_MODE=json_ok "$HANDOFF" --dir "$HREPO" --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
+check "agy-handoff blocks Consumer OAuth before agy --new-project -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+if [ -e "$HO_CNT" ] || [ -e "$TMP/vcount" ]; then
+  echo "FAIL: agy-handoff invoked agy or verify despite Consumer OAuth block"; FAIL=$((FAIL+1))
+else echo "ok: agy-handoff makes ZERO agy calls (no --new-project) and ZERO verify calls on block"; PASS=$((PASS+1)); fi
+
+out=$(HOME="$AH_CONS" "$HANDOFF" --dir "$HREPO" --print-command "do x" 2>&1); rc=$?
+check "agy-handoff --print-command skips Consumer OAuth block (exit 0)" 0 "$rc" "agy-handoff plan" "$out"
+
+out=$(HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$HO_CNT" "$HANDOFF" --dir "$HREPO" --background --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
+check "agy-handoff --background fails fast with exit 11 on Consumer OAuth" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+
+hreset
+out=$(HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 STUB_JSON_CAPABLE=1 STUB_MODE=json_ok "$HANDOFF" --dir "$HREPO" --new-project off --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
+check "agy-handoff succeeds when AGY_ALLOW_CONSUMER_OAUTH=1" 0 "$rc" "PASS" "$out"
+
+# 4. doctor.sh & hooks/check-agy.sh Consumer OAuth / auth-route checks
+DOC_AUTH_OUT="$(HOME="$AH_CONS" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_auth_rc=$?
+check "doctor fails (rc=1) on Consumer OAuth file token" 1 "$doc_auth_rc" "Consumer OAuth detected" "$DOC_AUTH_OUT"
+
+DOC_KEYRING_OUT="$(HOME="$AH_ONB_CONS" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_kr_rc=$?
+check "doctor fails (rc=1) on OS-keyring consumer-only onboarding when authenticated" 1 "$doc_kr_rc" "Consumer OAuth detected" "$DOC_KEYRING_OUT"
+
+# Post-/logout safety: OS-keyring consumer-only onboarding + unauthenticated agy (empty MODELS) -> NO Consumer OAuth bad()
+DOC_LOGOUT_OUT="$(HOME="$AH_ONB_CONS" PATH="$DOC_UNAUTH:$PATH" bash "$ROOT/scripts/doctor.sh" 2>&1 || true)"
+if has 'Consumer OAuth detected' "$DOC_LOGOUT_OUT"; then
+  echo "FAIL: doctor emitted Consumer OAuth bad() post-/logout when MODELS is empty: $DOC_LOGOUT_OUT"; FAIL=$((FAIL+1))
+else echo "ok: doctor suppresses Consumer OAuth bad() post-/logout when MODELS is empty"; PASS=$((PASS+1)); fi
+check "doctor emits helpful prior-onboarding info post-/logout" 0 0 "prior Consumer OAuth onboarding history" "$DOC_LOGOUT_OUT"
+
+DOC_AMB_OUT="$(HOME="$AH_ONB_AMB" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_amb_rc=$?
+check "doctor warns (rc=0) on ambiguous unknown_oauth" 0 "$doc_amb_rc" "could not be determined" "$DOC_AMB_OUT"
+
+DOC_BARE_KEY="$(HOME="$AH_GCP" GEMINI_API_KEY="sk-dummy" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_bk_rc=$?
+check "doctor warns on bare GEMINI_API_KEY without modelProvider=gemini" 0 "$doc_bk_rc" 'does not set "modelProvider": "gemini"' "$DOC_BARE_KEY"
+
+DOC_ADC_ON="$(HOME="$AH_CONS" AGY_ADC_AUTH=on bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_adc_rc=$?
+check "doctor passes (rc=0) with ok on AGY_ADC_AUTH=on" 0 "$doc_adc_rc" "Vertex AI Application Default Credentials" "$DOC_ADC_ON"
+
+DOC_ADC_YES="$(HOME="$AH_EMPTY" AGY_ADC_AUTH=yes bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_adcy_rc=$?
+check "doctor warns on unrecognized AGY_ADC_AUTH=yes (not accepted by agy)" 0 "$doc_adcy_rc" "not recognized by agy" "$DOC_ADC_YES"
+
+DOC_GCP_OK="$(HOME="$AH_GCP" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_gcp_rc=$?
+check "doctor passes (rc=0) with ok on GCP OAuth file token" 0 "$doc_gcp_rc" "Google Cloud OAuth" "$DOC_GCP_OK"
+
+DOC_GKEY_OK="$(HOME="$AH_GKEY" GEMINI_API_KEY="sk-dummy" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_gk_rc=$?
+check "doctor passes (rc=0) with ok on modelProvider=gemini + GEMINI_API_KEY" 0 "$doc_gk_rc" "Gemini API key" "$DOC_GKEY_OK"
+
+# hooks/check-agy.sh: non-blocking stderr warning (exit 0 always)
+ck_err=$( { HOME="$AH_CONS" "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc=$?
+check "check-agy warns on Consumer OAuth while exiting 0" 0 "$ck_rc" "Consumer OAuth detected" "$ck_err"
+ck_err2=$( { HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc2=$?
+if [ "$ck_rc2" -eq 0 ] && ! has 'Consumer OAuth' "$ck_err2"; then
+  echo "ok: check-agy silent when AGY_ALLOW_CONSUMER_OAUTH=1 (exit 0)"; PASS=$((PASS+1))
+else echo "FAIL: check-agy warned despite AGY_ALLOW_CONSUMER_OAUTH=1 (rc=$ck_rc2, err=$ck_err2)"; FAIL=$((FAIL+1)); fi
+ck_err3=$( { HOME="$AH_CONS" AGY_ADC_AUTH=true "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc3=$?
+if [ "$ck_rc3" -eq 0 ] && ! has 'Consumer OAuth' "$ck_err3"; then
+  echo "ok: check-agy silent on compliant AGY_ADC_AUTH=true (exit 0)"; PASS=$((PASS+1))
+else echo "FAIL: check-agy warned under AGY_ADC_AUTH=true (rc=$ck_rc3, err=$ck_err3)"; FAIL=$((FAIL+1)); fi
+
+# 5. tier_cache_key() parity + gateway env isolation
+del_ck_gw0="$(HOME="$THOME" bash -c 'eval "$(sed -n "/^file_stat_sig()/,/^}/p; /^file_content_sig()/,/^}/p; /^tier_cache_key()/,/^}/p" "'"$DELEGATE"'")"; tier_cache_key')"
+del_ck_gw1="$(HOME="$THOME" AGY_LLM_GATEWAY_URL="https://gw.example" bash -c 'eval "$(sed -n "/^file_stat_sig()/,/^}/p; /^file_content_sig()/,/^}/p; /^tier_cache_key()/,/^}/p" "'"$DELEGATE"'")"; tier_cache_key')"
+doc_ck_gw1="$(HOME="$THOME" AGY_LLM_GATEWAY_URL="https://gw.example" bash -c 'eval "$(sed -n "/^file_stat_sig()/,/^}/p; /^file_content_sig()/,/^}/p; /^tier_cache_key()/,/^}/p" "'"$ROOT/scripts/doctor.sh"'")"; tier_cache_key')"
+if [ "$del_ck_gw1" = "$doc_ck_gw1" ] && [ "$del_ck_gw0" != "$del_ck_gw1" ] && ! has 'gw.example' "$del_ck_gw1"; then
+  echo "ok: tier_cache_key() isolates gateway env identically in delegate & doctor without leaking URL"; PASS=$((PASS+1))
+else echo "FAIL: tier_cache_key() gateway isolation failed (gw0='$del_ck_gw0' gw1='$del_ck_gw1' doc='$doc_ck_gw1')"; FAIL=$((FAIL+1)); fi
+
+# 6. agy 1.5.17+ prepaid balance exhaustion -> exit 10 QUOTA_EXHAUSTED
+out=$(STUB_JSON_CAPABLE=1 STUB_MODE=prepaid_balance_json "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy 1.5.17+ prepaid balance JSON + AGY_ERROR -> exit 10 QUOTA_EXHAUSTED" 10 "$rc" '"status":"QUOTA_EXHAUSTED"' "$out"
+out=$(STUB_MODE=prepaid_balance_text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy 1.5.17+ prepaid balance plain text -> exit 10 QUOTA_EXHAUSTED" 10 "$rc" '"status":"QUOTA_EXHAUSTED"' "$out"
+out=$(STUB_JSON_CAPABLE=1 STUB_MODE=prepaid_custom_ui_msg "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy 1.5.17+ custom uiMessage + RESOURCE_EXHAUSTED -> exit 10 QUOTA_EXHAUSTED" 10 "$rc" '"status":"QUOTA_EXHAUSTED"' "$out"
+
+# 7. agy 1.5.20 unknown -r / --resume / --conversation ID -> exit 2 AGY_FAILED (no tier fallback, no exit 16)
+CNF_CNT="$TMP/cnf-cnt"; rm -f "$CNF_CNT"
+out=$(STUB_JSON_CAPABLE=1 STUB_CALL_COUNT_FILE="$CNF_CNT" STUB_MODE=conv_not_found_json "$DELEGATE" --tier pro -r missing-conv-id "hi" 2>&1); rc=$?
+check "agy 1.5.20 unknown -r ID -> exit 2 AGY_FAILED" 2 "$rc" '"status":"AGY_FAILED"' "$out"
+check "agy 1.5.20 unknown -r ID relays conversation not found error" 2 "$rc" 'conversation "missing-conv-id" not found' "$out"
+check "agy 1.5.20 unknown -r ID makes exactly 1 agy call (zero tier fallback)" 0 0 "1" "$(cat "$CNF_CNT" 2>/dev/null)"
+
+# 8. agy 1.5.20 custom models & gemini-api://... --effort xhigh|max forwarding
+out=$(STUB_MODE=args "$DELEGATE" --model "gemini-api://gemini-4-neon" --effort xhigh "hi" 2>/dev/null); rc=$?
+check "agy 1.5.20 --model gemini-api://gemini-4-neon --effort xhigh forwards raw --effort" 0 "$rc" "--model gemini-api://gemini-4-neon" "$out"
+check "agy 1.5.20 --model gemini-api://gemini-4-neon --effort xhigh passes --effort xhigh" 0 "$rc" "--effort xhigh" "$out"
+out=$(STUB_MODE=args "$DELEGATE" --model "gemini-api://gemini-4-neon" --effort max "hi" 2>/dev/null); rc=$?
+check "agy 1.5.20 --model gemini-api://gemini-4-neon --effort max passes --effort max" 0 "$rc" "--effort max" "$out"
+out=$(STUB_MODE=args "$DELEGATE" --model "my-custom-model" --effort max "hi" 2>/dev/null); rc=$?
+check "agy 1.5.20 --model my-custom-model --effort max passes --effort max" 0 "$rc" "--effort max" "$out"
 
 echo ""
 if [ "$SKIP" -gt 0 ]; then
