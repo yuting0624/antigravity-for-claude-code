@@ -1,7 +1,7 @@
 ---
 name: antigravity
 description: Run the Antigravity CLI (Gemini) as a collaborating AI inside Claude Code, with intelligent model routing across the software development lifecycle. Claude is the conductor/orchestrator — requirements, architecture, the hard 20%, verification, and review — and routes deterministic, high-volume work (scaffolding, boilerplate, test generation, first-pass review, migrations, web/Vertex AI Search) to Antigravity (Gemini), the cheaper, faster model. Use when the user wants to "use Antigravity / agy", "vibe code / agentic engineering", "accelerate the SDLC", "delegate to Gemini", "scaffold / generate tests / migrate", "first-pass code review", "search web or internal/company data", "deep research / multi-source research report", "second-model cross-check", or "lower token cost on a big job". Claude always verifies Antigravity's output and re-checks itself if unsatisfied.
-version: 0.32.0
+version: 0.32.1
 ---
 
 # Antigravity for Claude Code — hybrid SDLC
@@ -30,7 +30,7 @@ the [Antigravity FAQ](https://antigravity.google/docs/faq), and
 and may trigger automated HTTP 403 account restrictions.
 
 - **Supported auth routes:** Google Cloud project OAuth (`agy` → `/logout` → **`2. Use a Google Cloud project`**, Pay As You Go or Gemini Enterprise), Vertex AI ADC (`export AGY_ADC_AUTH=true GOOGLE_CLOUD_PROJECT=<id> GOOGLE_CLOUD_LOCATION=global` — accepted values `true|1|on`, not `yes`), Gemini API key (`{"modelProvider": "gemini"}` in `~/.gemini/antigravity-cli/settings.json` **plus** `export GEMINI_API_KEY=...`; per [install docs](https://antigravity.google/docs/install), `GEMINI_API_KEY` alone has no effect), or an Enterprise LLM Gateway (`admin_settings.json`).
-- **Fail-closed guard (`v0.32.0+`):** `agy-delegate` and `agy-handoff` inspect auth metadata without reading OS Keychain secrets and exit `11` (`AGY_SIGNAL CONSUMER_OAUTH_BLOCKED`) before invoking `agy` when Consumer OAuth is detected with high confidence; runtime HTTP 403 Terms of Service errors also classify as non-retryable `exit 11` (`TOS_BLOCKED`).
+- **Fail-closed guard (`v0.32.0+` / `v0.32.1+`):** `agy-delegate`, `agy-handoff`, and `agy-job start` inspect auth metadata without reading OS Keychain secrets (probing `python3` / `python` / `py -3` with a pure-POSIX shell/`awk` fallback when Python is unavailable — stub-tested on Linux and macOS CI; not live-tested on native Windows) and exit `11` synchronously (`AGY_SIGNAL CONSUMER_OAUTH_BLOCKED`, creating no background job) before invoking `agy` when Consumer OAuth is detected with high confidence; runtime HTTP 403 Terms of Service errors also classify as non-retryable `exit 11` (`TOS_BLOCKED`).
 - **Hard rule for Claude / subagents:** **NEVER set `AGY_ALLOW_CONSUMER_OAUTH`** on behalf of the user (it is strictly a human-only shell env opt-out, never a CLI flag, and `hooks/validate-delegate-bash.sh` blocks env prefixes for the delegate subagent). If exit `11` fires, stop and guide the user to switch to a compliant route — or to official [`google-gemini/gemini-api-cli`](https://github.com/google-gemini/gemini-api-cli) (`gemini-api install-skill --agent claude-code`) for lightweight stateless Gemini API-key calls without GCP setup.
 
 ## Two modes (pick per task)

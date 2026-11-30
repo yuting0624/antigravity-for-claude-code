@@ -6,7 +6,7 @@
 # synchronously there instead; there is no later turn to collect the result.)
 #
 # Usage:
-#   agy-job.sh start  [agy-delegate options] "task"   # -> prints a JOB_ID, returns now
+#   agy-job.sh start  [agy-delegate options] "task"   # -> prints a JOB_ID, returns now (or exits 11 synchronously if Consumer OAuth is blocked)
 #   agy-job.sh list                                    # jobs started from this dir
 #   agy-job.sh status <id>                             # running | done(rc) | failed | cancelled
 #   agy-job.sh result <id>                             # print stdout (+rc) when finished
@@ -18,6 +18,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DELEGATE="${AGY_DELEGATE:-$HERE/agy-delegate.sh}"
 REG="${ANTIGRAVITY_JOBS:-$HOME/.antigravity-jobs}"
+# shellcheck source=lib/auth-check.sh
+. "$HERE/lib/auth-check.sh"
 
 die() { echo "agy-job: $*" >&2; exit 1; }
 
@@ -223,6 +225,40 @@ case "$cmd" in
   start)
     [ $# -ge 1 ] || die "start needs delegate args, e.g.  start --tier pro \"task\""
     [ -x "$DELEGATE" ] || die "delegate not executable: $DELEGATE"
+    # Synchronous pre-flight Consumer OAuth ToS §6 guard before creating a job dir or
+    # backgrounding (skips --print-command / -h / --help; mirrors scripts/agy-delegate.sh's
+    # option table and is pinned in lockstep against it by tests/run-tests.sh; --read-only
+    # rejects explicit --settings in agy-delegate so no synthetic settings modeling is needed).
+    job_settings="" job_model="" job_print_cmd=0 _prev_opt=""
+    for _arg in "$@"; do
+      if [ -n "$_prev_opt" ]; then
+        case "$_prev_opt" in
+          --settings) job_settings="$_arg" ;;
+          -m|--model) job_model="$_arg" ;;
+        esac
+        _prev_opt=""
+        continue
+      fi
+      case "$_arg" in
+        --settings)           _prev_opt="--settings" ;;
+        --settings=*)         job_settings="${_arg#*=}" ;;
+        -m|--model)           _prev_opt="--model" ;;
+        -t|--tier|-e|--effort|-d|--dir|--add-dir|--timeout|--json-schema|--mode|-r|--resume|--conversation)
+                              _prev_opt="$_arg" ;;
+        --dir=*|--add-dir=*|--json-schema=*|--resume=*|--conversation=*)
+                              ;;
+        --print-command|-h|--help)
+                              job_print_cmd=1 ;;
+        --read-only|--allow-url|--yolo|--sandbox|--digest|-c|--continue|--allow-slash-commands|-)
+                              ;;
+        --)                   break ;;
+        -*)                   ;;
+        *)                    break ;;
+      esac
+    done
+    if [ "$job_print_cmd" -ne 1 ]; then
+      agy_guard_consumer_oauth "agy-job" "$job_settings" "$job_model" || exit $?
+    fi
     id="$(date +%Y%m%d-%H%M%S)-$$-${RANDOM}"
     jd="$REG/$id"; mkdir -p "$jd"
     { echo "id=$id"; echo "cwd=$PWD"; echo "started=$(date -u +%FT%TZ 2>/dev/null || date)";

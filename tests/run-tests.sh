@@ -3313,14 +3313,14 @@ pjson_chk=$(ROOT="$ROOT" python3 - <<'PY'
 import json, os
 pj = json.load(open(os.path.join(os.environ["ROOT"], ".claude-plugin", "plugin.json")))
 uc = pj["userConfig"]
-assert pj["version"] == "0.32.0", pj["version"]
+assert pj["version"] == "0.32.1", pj["version"]
 assert uc["timeout"]["default"] == "", uc["timeout"]["default"]
 assert uc["tier_neon"]["default"] == "", uc["tier_neon"]["default"]
 assert uc["tier_carbon"]["default"] == "", uc["tier_carbon"]["default"]
 print("OK")
 PY
 )
-check "plugin.json 0.32.0 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
+check "plugin.json 0.32.1 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
 
 # 2. Issue #123 Item 1: CLI flag / option errors -> exit 16 CLI_FLAG_ERROR (never exit 15 or 12)
 fl1_out=$(STUB_MODE=flag_undef_singular "$DELEGATE" "hi" 2>&1); fl1_rc=$?
@@ -3849,9 +3849,13 @@ check "agy-delegate allows Consumer OAuth when AGY_ALLOW_CONSUMER_OAUTH=1" 0 "$r
 out=$(HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=yes STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
 check "agy-delegate still blocks when AGY_ALLOW_CONSUMER_OAUTH=yes (only 1|true|on)" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 
-# Subagent security gate blocks AGY_ALLOW_CONSUMER_OAUTH=1 env prefix
+# Subagent security gate blocks all three AGY_ALLOW_CONSUMER_OAUTH=1 env bypass shapes with exact reasons
 out=$(gate_cmd_err 'AGY_ALLOW_CONSUMER_OAUTH=1 agy-delegate "hi"'); rc=$?
-check "gate: blocks AGY_ALLOW_CONSUMER_OAUTH=1 env bypass from delegate subagent" 2 "$rc" "only" "$out"
+check "gate: blocks inline AGY_ALLOW_CONSUMER_OAUTH=1 env prefix (exact reason)" 2 "$rc" "the first command is not agy-delegate, agy-job or agy-handoff" "$out"
+out=$(gate_cmd_err 'env AGY_ALLOW_CONSUMER_OAUTH=1 agy-delegate "hi"'); rc=$?
+check "gate: blocks 'env AGY_ALLOW_CONSUMER_OAUTH=1' wrapper bypass (exact reason)" 2 "$rc" "the first command is not agy-delegate, agy-job or agy-handoff" "$out"
+out=$(gate_cmd_err 'export AGY_ALLOW_CONSUMER_OAUTH=1; agy-delegate "hi"'); rc=$?
+check "gate: blocks 'export AGY_ALLOW_CONSUMER_OAUTH=1; ...' chaining bypass (exact reason)" 2 "$rc" "unquoted ';' (command separator)" "$out"
 
 # Compliant routes pass even when Consumer OAuth file token exists on disk
 out=$(HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
@@ -3979,6 +3983,410 @@ out=$(STUB_MODE=args "$DELEGATE" --model "gemini-api://gemini-4-neon" --effort m
 check "agy 1.5.20 --model gemini-api://gemini-4-neon --effort max passes --effort max" 0 "$rc" "--effort max" "$out"
 out=$(STUB_MODE=args "$DELEGATE" --model "my-custom-model" --effort max "hi" 2>/dev/null); rc=$?
 check "agy 1.5.20 --model my-custom-model --effort max passes --effort max" 0 "$rc" "--effort max" "$out"
+
+echo "== v0.32.1 No-python3 Auth Guard, Python Fallback Probe & Synchronous agy-job start Guard =="
+
+# Build hermetic zero-Python PATH containing only POSIX tools + stub `agy`
+REAL_PY3="$(command -v python3)"
+NOPY_BIN="$TMP/nopy-bin"; mkdir -p "$NOPY_BIN"
+for _t in bash sh env cat cut date dirname basename grep head ln mkdir mktemp mv nohup ps rm sed sleep stat tail tr uname wc awk cksum chmod ls timeout gtimeout; do
+  _tp="$(command -v "$_t" 2>/dev/null || true)"
+  case "$_tp" in
+    /*) [ -x "$_tp" ] && ln -sf "$_tp" "$NOPY_BIN/$_t" ;;
+  esac
+done
+ln -sf "$TMP/bin/agy" "$NOPY_BIN/agy"
+
+# Verify hermetic PATH truly has no python3, python, or py
+nopy_chk="$(PATH="$NOPY_BIN" bash -c 'if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1 || command -v py >/dev/null 2>&1; then echo LEAK; else echo CLEAN; fi')"
+check "hermetic NOPY_BIN PATH has zero python3/python/py interpreters" 0 0 "CLEAN" "$nopy_chk"
+
+# 1. Python 3 probing: `python` (without `python3`), broken `python3` stub + `python`, and `py -3` (skipping python2 stub)
+PY_ONLY_BIN="$TMP/py-only-bin"; mkdir -p "$PY_ONLY_BIN"
+cp -RP "$NOPY_BIN"/* "$PY_ONLY_BIN/"
+ln -sf "$REAL_PY3" "$PY_ONLY_BIN/python"
+# Simulate Windows Store broken python3 stub (exits 9009 / non-zero) — must fall through to `python`
+cat > "$PY_ONLY_BIN/python3" <<'STUB'
+#!/usr/bin/env bash
+exit 127
+STUB
+chmod +x "$PY_ONLY_BIN/python3"
+
+rm -f "$CONS_CNT"
+out=$(PATH="$PY_ONLY_BIN" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "python-only PATH (with broken python3 stub): blocks Consumer OAuth -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+if [ -e "$CONS_CNT" ]; then
+  echo "FAIL: python-only PATH invoked agy despite Consumer OAuth block"; FAIL=$((FAIL+1))
+else echo "ok: python-only PATH makes ZERO agy calls on Consumer OAuth block"; PASS=$((PASS+1)); fi
+
+out=$(PATH="$PY_ONLY_BIN" HOME="$AH_GCP" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "python-only PATH: allows GCP file token -> exit 0" 0 "$rc" "STUB_OK" "$out"
+
+PY_LAUNCHER_BIN="$TMP/py-launcher-bin"; mkdir -p "$PY_LAUNCHER_BIN"
+cp -RP "$NOPY_BIN"/* "$PY_LAUNCHER_BIN/"
+# Simulate Python 2 `python` (rejected because sys.version_info[0] < 3) + Windows `py -3` launcher
+cat > "$PY_LAUNCHER_BIN/python" <<'STUB'
+#!/usr/bin/env bash
+exit 1
+STUB
+chmod +x "$PY_LAUNCHER_BIN/python"
+cat > "$PY_LAUNCHER_BIN/py" <<STUB
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-3" ]; then shift; exec "$REAL_PY3" "\$@"; fi
+exit 1
+STUB
+chmod +x "$PY_LAUNCHER_BIN/py"
+
+r="$(PATH="$PY_LAUNCHER_BIN" detect_route "$AH_CONS")"
+check "py -3 launcher PATH (skipping python2): detects consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+out=$(PATH="$PY_LAUNCHER_BIN" HOME="$AH_CONS" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "py -3 launcher PATH: blocks Consumer OAuth -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+
+# 2. Pure-POSIX zero-Python fallback matrix (`agy_detect_auth_route` + `agy-delegate`)
+r="$(PATH="$NOPY_BIN" detect_route "$AH_EMPTY")"
+check "no-python fallback: fresh empty HOME -> unknown/none" 0 0 "$(printf 'unknown\tnone\tnone')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS")"
+check "no-python fallback: consumer file token -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_LEG")"
+check "no-python fallback: legacy token without token dict -> unknown/none/no_python3" 0 0 "$(printf 'unknown\tnone\tno_python3')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_ETOK")"
+check "no-python fallback: empty token dict {} -> unknown/none/no_python3" 0 0 "$(printf 'unknown\tnone\tno_python3')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_GCP")"
+check "no-python fallback: gcp file token -> gcp/high" 0 0 "$(printf 'gcp\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_WIF")"
+check "no-python fallback: non-empty wif_provider -> wif/high" 0 0 "$(printf 'wif\thigh\toauth_token_file')" "$r"
+AH_EWIF="$TMP/ah-ewif"; mkdir -p "$AH_EWIF/.gemini/antigravity-cli"
+printf '{"token":{"access_token":"redacted-test"},"wif_provider":"","auth_method":"consumer"}\n' \
+  > "$AH_EWIF/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_EWIF")"
+check "no-python fallback: empty wif_provider does NOT mask consumer -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+printf '{"gateway":{"url":"","enabled":true}}\n' > "$TMP/ah-mdm-empty-url.json"
+r="$(PATH="$NOPY_BIN" AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-empty-url.json" detect_route "$AH_CONS")"
+check "no-python fallback: empty gateway.url does NOT mask consumer -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONF")"
+check "no-python fallback: consumer file token + onboarding previousAuthMethod=gcp -> conflict downgrade" 0 0 "$(printf 'unknown_oauth\tlow\toauth_token_file_conflict')" "$r"
+r="$(PATH="$NOPY_BIN" AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-on.json" detect_route "$AH_CONS")"
+check "no-python fallback: MDM gateway (with JSONC comment) overrides consumer -> gateway/high" 0 0 "$(printf 'gateway\thigh\tadmin_settings')" "$r"
+r="$(PATH="$NOPY_BIN" AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-off.json" AGY_LLM_GATEWAY_URL="https://env-gw.example" detect_route "$AH_GW_CFG")"
+check "no-python fallback: MDM gateway.enabled=false disables env & user config -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" AGY_ADC_AUTH=true detect_route "$AH_CONS")"
+check "no-python fallback: AGY_ADC_AUTH=true overrides consumer -> adc/high" 0 0 "$(printf 'adc\thigh\tAGY_ADC_AUTH')" "$r"
+r="$(PATH="$NOPY_BIN" AGY_ADC_AUTH=yes detect_route "$AH_CONS")"
+check "no-python fallback: AGY_ADC_AUTH=yes ignored -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '{"modelProvider":"gemini"}')"
+check "no-python fallback: inline --settings modelProvider=gemini -> gemini_api_key/high" 0 0 "$(printf 'gemini_api_key\thigh\t--settings')" "$r"
+printf '// comment\n{"modelProvider": "gemini"}\n' > "$TMP/custom-gemini-comment.json"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" "$TMP/custom-gemini-comment.json")"
+check "no-python fallback: JSONC file --settings modelProvider=gemini -> gemini_api_key/high" 0 0 "$(printf 'gemini_api_key\thigh\t--settings')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_GKEY")"
+check "no-python fallback: settings.json modelProvider=gemini -> gemini_api_key/high" 0 0 "$(printf 'gemini_api_key\thigh\tsettings.json')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_GKEY" '{"modelProvider":"other"}')"
+check "no-python fallback: --settings modelProvider=other overrides settings.json -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '\\server\share\settings.json')"
+check "no-python fallback: UNC --settings path skipped -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+# Depth-aware JSON nesting & malformed JSON parity in pure-POSIX awk fallback
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '{"nested":{"modelProvider":"gemini"}}')"
+check "no-python fallback: nested modelProvider=gemini does NOT bypass consumer -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '{"modelProvider":"other","nested":{"modelProvider":"gemini"}}')"
+check "no-python fallback: top-level modelProvider=other beats nested gemini -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_CONS" '{"modelProvider":"gemini"')"
+check "no-python fallback: malformed unclosed --settings JSON ignored -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+printf '{"gateway":{"headers":{"x":"1"},"url":"https://gw.example","enabled":false}}\n' > "$TMP/ah-mdm-nested-off.json"
+r="$(PATH="$NOPY_BIN" AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-nested-off.json" detect_route "$AH_CONS")"
+check "no-python fallback: nested object inside gateway does NOT hide enabled=false -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+printf '{"gateway":{"url":"https://gw.example","headers":{"enabled":false}}}\n' > "$TMP/ah-mdm-nested-on.json"
+r="$(PATH="$NOPY_BIN" AGY_ADMIN_SETTINGS_PATH="$TMP/ah-mdm-nested-on.json" detect_route "$AH_CONS")"
+check "no-python fallback: nested headers.enabled=false does NOT disable gateway -> gateway/high" 0 0 "$(printf 'gateway\thigh\tadmin_settings')" "$r"
+AH_SPOOF="$TMP/ah-spoof"; mkdir -p "$AH_SPOOF/.gemini/antigravity-cli"
+printf '{"token":{"access_token":"secret \\"auth_method\\":\\"gcp\\""},"auth_method":"consumer"}\n' \
+  > "$AH_SPOOF/.gemini/antigravity-cli/antigravity-oauth-token"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_SPOOF")"
+check "no-python fallback: escaped string inside token does NOT spoof gcp -> consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
+
+# Differential parity suite: compare _agy_posix_inspect_str against Python json.loads across valid & malformed JSON
+awk_diff_out="$(ROOT="$ROOT" python3 - <<'PY'
+import json, os, re, subprocess
+
+def py_expected(raw):
+    clean = re.sub(r"(?m)^[ \t]*//.*$", "", raw)
+    try:
+        d = json.loads(clean)
+        if not isinstance(d, dict):
+            d = {}
+    except Exception:
+        d = {}
+    gw = d.get("gateway") if isinstance(d.get("gateway"), dict) else {}
+    gw_url = 1 if (isinstance(gw.get("url"), str) and gw.get("url").strip()) else 0
+    gw_dis = 1 if gw.get("enabled") is False else 0
+    mp_raw = d.get("modelProvider")
+    mp = ("gemini" if mp_raw.strip().lower() == "gemini" else "other") if (isinstance(mp_raw, str) and mp_raw.strip()) else "none"
+    pa_raw = d.get("previousAuthMethod")
+    if isinstance(pa_raw, str) and pa_raw.strip():
+        v = pa_raw.strip().lower()
+        pa = v if v in ("gcp", "wif", "consumer") else "other"
+    else:
+        pa = "none"
+    tok = d.get("token")
+    has_tok = 1 if (isinstance(tok, dict) and len(tok) > 0) else 0
+    wif_raw = d.get("wif_provider")
+    has_wif = 1 if (isinstance(wif_raw, str) and wif_raw.strip()) else 0
+    am_raw = d.get("auth_method")
+    if isinstance(am_raw, str) and am_raw.strip():
+        v = am_raw.strip().lower()
+        am = v if v in ("gcp", "wif", "consumer") else "other"
+    else:
+        am = "none"
+    ent = 1 if d.get("enterpriseOnboardingComplete") is True else 0
+    cons = 1 if d.get("consumerOnboardingComplete") is True else 0
+    leg = 1 if d.get("onboardingComplete") is True else 0
+    return f"{gw_url}\t{gw_dis}\t{mp}\t{pa}\t{has_tok}\t{has_wif}\t{am}\t{ent}{cons}{leg}"
+
+cases = [
+    "", "   \n  ", "// only comment\n", "{}", "[]", '"str"', "true", "123",
+    '{"modelProvider":"gemini",}',
+    "{'modelProvider':'gemini'}",
+    '{modelProvider:"gemini"}',
+    '{"modelProvider":"gemini"',
+    '{"modelProvider":"gemini"}}',
+    '{"modelProvider":"gemini"} trailing',
+    '{"modelProvider":"gemini"} {"a":1}',
+    '{"modelProvider":"gemini","a":[1,2,]}',
+    '{"modelProvider":"gemini","a":tru}',
+    '{"modelProvider":"gemini","a":01}',
+    '{"modelProvider":"gemini","a":"\\q"}',
+    '{"modelProvider":"gemini","a":"\\u123g"}',
+    '{"modelProvider":"gemini","a":"unterm}',
+    '{"modelProvider":"gemini","a":"raw\nnewline"}',
+    '{"modelProvider":"GeMiNi","n":-12.34e+5,"arr":[true,false,null,[],{}]}',
+    '{"nested":{"modelProvider":"gemini"},"arr":[{"gateway":{"url":"https://x"}}]}',
+    '{"gateway":{"headers":{"a":[1,{"enabled":false}]},"url":"https://gw","enabled":false}}',
+    '{"gateway":{"url":"https://gw","headers":{"enabled":false}}}',
+    '{"gateway":{"url":"https://gw"},"gateway":null}',
+    '{"token":{"a":"x \\"auth_method\\":\\"gcp\\" \\\\"},"auth_method":"consumer","wif_provider":"   "}',
+    '{"token":{},"auth_method":"consumer"}',
+    '{"enterpriseOnboardingComplete":true,"enterpriseOnboardingComplete":false,"consumerOnboardingComplete":true}',
+    '// lead comment\n{\n  // inner comment\n  "previousAuthMethod": "WIF",\n  "onboardingComplete": true\n}\n',
+    '{"gateway":{"url":"https://gw/\\u0078","enabled":true}}',
+    '{"modelProvider":"\\u0067emini"}',
+]
+auth_sh = os.path.join(os.environ["ROOT"], "scripts", "lib", "auth-check.sh")
+for raw in cases:
+    want = py_expected(raw)
+    got = subprocess.check_output(
+        ["bash", "-c", '. "$1"; _agy_posix_inspect_str "$2"', "_", auth_sh, raw],
+        text=True,
+    ).rstrip("\n")
+    assert got == want, f"divergence on {raw!r}: want={want!r} got={got!r}"
+print(f"DIFF_PARITY_OK:{len(cases)}")
+PY
+)"
+check "no-python fallback: 33-case differential parity against Python json.loads (valid + malformed)" 0 "$?" "DIFF_PARITY_OK:33" "$awk_diff_out"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_ONB_CONS")"
+check "no-python fallback: OS-keyring consumer-only onboarding.json -> consumer/high" 0 0 "$(printf 'consumer\thigh\tonboarding.json')" "$r"
+r="$(PATH="$NOPY_BIN" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true detect_route "$AH_ONB_CONS")"
+check "no-python fallback: file-only env + absent token -> unknown/none/file_storage_no_token" 0 0 "$(printf 'unknown\tnone\tfile_storage_no_token')" "$r"
+AH_ONB_ENT="$TMP/ah-onb-ent"; mkdir -p "$AH_ONB_ENT/.gemini/antigravity-cli/cache"
+printf '{"enterpriseOnboardingComplete":true,"consumerOnboardingComplete":false,"previousAuthMethod":""}\n' > "$AH_ONB_ENT/.gemini/antigravity-cli/cache/onboarding.json"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_ONB_ENT")"
+check "no-python fallback: enterprise-only onboarding.json -> gcp/high" 0 0 "$(printf 'gcp\thigh\tonboarding.json')" "$r"
+AH_ONB_LOG="$TMP/ah-onb-log"; mkdir -p "$AH_ONB_LOG/.gemini/antigravity-cli/cache"
+printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true,"previousAuthMethod":""}\n' > "$AH_ONB_LOG/.gemini/antigravity-cli/cache/onboarding.json"
+printf '2026-11-30 INFO applyAuthResult: authMethod=gcp\n2026-11-30 INFO applyAuthResult: authMethod=consumer\n' > "$AH_ONB_LOG/.gemini/antigravity-cli/cli.log"
+r="$(PATH="$NOPY_BIN" detect_route "$AH_ONB_LOG")"
+check "no-python fallback: mixed onboarding + cli.log latest consumer -> consumer/high" 0 0 "$(printf 'consumer\thigh\tcli.log')" "$r"
+
+# Full agy-delegate end-to-end under zero-Python PATH
+rm -f "$CONS_CNT"
+out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate blocks Consumer OAuth -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+if [ -e "$CONS_CNT" ]; then
+  echo "FAIL: no-python agy-delegate invoked agy despite Consumer OAuth block"; FAIL=$((FAIL+1))
+else echo "ok: no-python agy-delegate makes ZERO agy calls when Consumer OAuth is blocked"; PASS=$((PASS+1)); fi
+
+out=$(PATH="$NOPY_BIN" HOME="$AH_GCP" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate allows GCP file token -> exit 0" 0 "$rc" "STUB_OK" "$out"
+out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate allows AGY_ADC_AUTH=true -> exit 0" 0 "$rc" "STUB_OK" "$out"
+out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$DELEGATE" --settings '{"modelProvider":"gemini"}' "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate allows --settings modelProvider=gemini -> exit 0" 0 "$rc" "STUB_OK" "$out"
+out=$(PATH="$NOPY_BIN" HOME="$AH_GKEY" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate allows settings.json modelProvider=gemini -> exit 0" 0 "$rc" "STUB_OK" "$out"
+
+# 3. Synchronous pre-flight Consumer OAuth guard in scripts/agy-job.sh start
+JOB_OAUTH_REG="$TMP/job-oauth-reg"; mkdir -p "$JOB_OAUTH_REG"
+JOB_CONS_CNT="$TMP/job-cons-cnt"; rm -f "$JOB_CONS_CNT"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$JOB_CONS_CNT" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
+check "agy-job start blocks Consumer OAuth synchronously -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+check "agy-job start block message includes remediation" 11 "$rc" "gemini-api-cli" "$out"
+job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
+check "agy-job start creates ZERO job directories when blocked" 0 0 "0" "$job_dir_cnt"
+# Secondary invariant paired with the synchronous zero-job-dir check above: confirm agy was not invoked
+if [ -e "$JOB_CONS_CNT" ]; then
+  echo "FAIL: agy-job start invoked agy despite Consumer OAuth block (calls=$(cat "$JOB_CONS_CNT"))"; FAIL=$((FAIL+1))
+else echo "ok: agy-job start makes ZERO agy calls when blocked"; PASS=$((PASS+1)); fi
+
+# Positional prompt or option-value tricks must NOT bypass agy-job start guard
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start "mention --print-command in prompt" 2>&1); rc=$?
+check "agy-job start: '--print-command' inside positional prompt does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start -- --settings '{"modelProvider":"gemini"}' 2>&1); rc=$?
+check "agy-job start: '--settings' after '--' does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start --tier --print-command "hi" 2>&1); rc=$?
+check "agy-job start: '--print-command' as value of --tier does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start -m --print-command "hi" 2>&1); rc=$?
+check "agy-job start: '--print-command' as value of -m does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
+check "agy-job start: still ZERO job dirs after bypass attempts" 0 0 "0" "$job_dir_cnt"
+
+# Zero-Python PATH + agy-job start still blocks synchronously with 0 job dirs
+out=$(PATH="$NOPY_BIN" ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start --tier flash "no-py task" 2>&1); rc=$?
+check "agy-job start under zero-Python PATH blocks Consumer OAuth synchronously -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
+check "agy-job start under zero-Python PATH creates ZERO job dirs" 0 0 "0" "$job_dir_cnt"
+
+# Allowed paths for agy-job start under Consumer OAuth: AGY_ALLOW_CONSUMER_OAUTH=1, AGY_ADC_AUTH=true, --settings modelProvider=gemini, --print-command
+wait_job_rc() { # $1 = job dir
+  local _i=0
+  while [ "$_i" -lt 40 ]; do
+    [ -f "$1/rc" ] && return 0
+    sleep 0.1
+    _i=$(( _i + 1 ))
+  done
+  return 1
+}
+check_job_id() { # $1 = label, $2 = rc, $3 = jid, $4 = reg dir
+  if [ "$2" -eq 0 ] && [[ "$3" =~ ^[0-9]{8}-[0-9]{6}-[0-9]+-[0-9]+$ ]] && [ -d "$4/$3" ]; then
+    echo "ok: $1"; PASS=$((PASS+1))
+  else
+    echo "FAIL: $1 (rc=$2, jid='$3', dir_exists=$([ -d "$4/$3" ] && echo 1 || echo 0))"; FAIL=$((FAIL+1))
+  fi
+}
+check_job_done() { # $1 = label, $2 = job dir, $3 = expected stdout substring
+  wait_job_rc "$2"
+  local _jrc="" _jout=""
+  _jrc="$(cat "$2/rc" 2>/dev/null || true)"; _jrc="${_jrc:-99}"
+  _jout="$(cat "$2/out" 2>/dev/null || true)"
+  check "$1" 0 "$_jrc" "$3" "$_jout"
+}
+
+# Lockstep parity: every option handled by scripts/agy-delegate.sh must be handled in BOTH
+# scripts/agy-job.sh start's pre-flight scanner AND hooks/validate-delegate-bash.sh DELEGATE_*_OPTS
+opt_parity="$(ROOT="$ROOT" python3 - <<'PY'
+import ast, os, re
+
+def parse_case_arms(path, start_pat, end_pat):
+    src = open(path, encoding="utf-8").read()
+    m = re.search(start_pat + r"(.*?)" + end_pat, src, re.S)
+    assert m, f"section not found in {path}"
+    arms = []
+    cur_toks = None
+    cur_body = []
+    for line in m.group(1).splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if cur_toks is None:
+            am = re.match(r'^([A-Za-z0-9_.*=|-]+)\)\s*(.*)$', s)
+            if am:
+                cur_toks = [t for t in am.group(1).split("|") if t and t not in ("*", "-*")]
+                rest = am.group(2)
+                cur_body = [rest]
+                if ";;" in rest:
+                    arms.append((cur_toks, " ".join(cur_body)))
+                    cur_toks, cur_body = None, []
+        else:
+            cur_body.append(s)
+            if ";;" in s:
+                arms.append((cur_toks, " ".join(cur_body)))
+                cur_toks, cur_body = None, []
+    return arms
+
+del_arms = parse_case_arms(
+    os.path.join(os.environ["ROOT"], "scripts", "agy-delegate.sh"),
+    r'while \[ \$# -gt 0 \]; do\s+case "\$1" in',
+    r'\n\s*esac\s*\ndone',
+)
+job_arms = parse_case_arms(
+    os.path.join(os.environ["ROOT"], "scripts", "agy-job.sh"),
+    r'case "\$_arg" in',
+    r'\n\s*esac\s*\n\s*done',
+)
+
+del_val, del_other = set(), set()
+for toks, body in del_arms:
+    if "shift 2" in body:
+        del_val.update(toks)
+    else:
+        del_other.update(toks)
+
+job_val, job_other = set(), set()
+for toks, body in job_arms:
+    if "_prev_opt=" in body:
+        job_val.update(toks)
+    else:
+        job_other.update(toks)
+
+assert del_val and del_other, "failed to parse agy-delegate options"
+missing_val = sorted(del_val - job_val)
+missing_other = sorted(del_other - (job_val | job_other))
+assert not missing_val, f"value-taking options in agy-delegate missing from agy-job: {missing_val}"
+assert not missing_other, f"options in agy-delegate missing from agy-job: {missing_other}"
+
+# Also pin hooks/validate-delegate-bash.sh DELEGATE_VAL_OPTS / DELEGATE_BOOL_OPTS / DIR_OPTS / scan_opts
+gate_src = open(os.path.join(os.environ["ROOT"], "hooks", "validate-delegate-bash.sh"), encoding="utf-8").read()
+def extract_py_set(name):
+    m = re.search(rf'^{name}\s*=\s*(\{{.*?\}})', gate_src, re.M | re.S)
+    assert m, f"{name} not found in validate-delegate-bash.sh"
+    return set(ast.literal_eval(m.group(1)))
+
+gate_val = extract_py_set("DELEGATE_VAL_OPTS") | extract_py_set("DIR_OPTS")
+if 'tok == "--settings"' in gate_src:
+    gate_val.add("--settings")
+gate_bool = extract_py_set("DELEGATE_BOOL_OPTS")
+if 'tok == "--"' in gate_src:
+    gate_bool.add("--")
+gate_eq = {f"{opt}*" for opt in re.findall(r'"(--[a-z0-9-]+=)"', gate_src)}
+
+del_eq = {t for t in del_other if t.endswith("=*")}
+del_bool = del_other - del_eq
+missing_gate_val = sorted(del_val - gate_val)
+missing_gate_bool = sorted(del_bool - gate_bool)
+missing_gate_eq = sorted(del_eq - gate_eq)
+assert not missing_gate_val, f"value-taking options in agy-delegate missing from validate-delegate-bash.sh: {missing_gate_val}"
+assert not missing_gate_bool, f"bool options in agy-delegate missing from validate-delegate-bash.sh: {missing_gate_bool}"
+assert not missing_gate_eq, f"flag=* options in agy-delegate missing from validate-delegate-bash.sh: {missing_gate_eq}"
+print("PARITY_OK")
+PY
+)"
+check "agy-job start and validate-delegate-bash.sh option tables stay in lockstep with agy-delegate.sh" 0 "$?" "PARITY_OK" "$opt_parity"
+
+# CLAUDE_PLUGIN_OPTION_USAGE_LOG captures CONSUMER_OAUTH_BLOCKED from both agy-job start and agy-handoff
+JOB_ULOG="$TMP/job-opt-usage.log"; rm -f "$JOB_ULOG"
+ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" CLAUDE_PLUGIN_OPTION_USAGE_LOG="$JOB_ULOG" "$JOB" start "blocked" >/dev/null 2>&1; rc=$?
+check "agy-job start writes CONSUMER_OAUTH_BLOCKED to CLAUDE_PLUGIN_OPTION_USAGE_LOG" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$(cat "$JOB_ULOG" 2>/dev/null)"
+HO_ULOG="$TMP/ho-opt-usage.log"; rm -f "$HO_ULOG"
+HOME="$AH_CONS" CLAUDE_PLUGIN_OPTION_USAGE_LOG="$HO_ULOG" "$HANDOFF" --dir "$HREPO" --verify "$TMP/vfy.sh" "do x" >/dev/null 2>&1; rc=$?
+check "agy-handoff writes CONSUMER_OAUTH_BLOCKED to CLAUDE_PLUGIN_OPTION_USAGE_LOG" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$(cat "$HO_ULOG" 2>/dev/null)"
+
+jid1=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start --tier flash "allow override" 2>/dev/null); rc=$?
+check_job_id "agy-job start succeeds under AGY_ALLOW_CONSUMER_OAUTH=1 (valid job ID + dir)" "$rc" "$jid1" "$JOB_OAUTH_REG"
+check_job_done "agy-job start (AGY_ALLOW_CONSUMER_OAUTH=1) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid1" "STUB_OK"
+
+jid2=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$JOB" start --tier flash "allow adc" 2>/dev/null); rc=$?
+check_job_id "agy-job start succeeds under AGY_ADC_AUTH=true (valid job ID + dir)" "$rc" "$jid2" "$JOB_OAUTH_REG"
+check_job_done "agy-job start (AGY_ADC_AUTH=true) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid2" "STUB_OK"
+
+jid3=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings '{"modelProvider":"gemini"}' "allow settings space" 2>/dev/null); rc=$?
+check_job_id "agy-job start succeeds with --settings <json> modelProvider=gemini (valid job ID + dir)" "$rc" "$jid3" "$JOB_OAUTH_REG"
+check_job_done "agy-job start (--settings space) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid3" "STUB_OK"
+
+jid4=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings='{"modelProvider":"gemini"}' "allow settings eq" 2>/dev/null); rc=$?
+check_job_id "agy-job start succeeds with --settings=<json> modelProvider=gemini (valid job ID + dir)" "$rc" "$jid4" "$JOB_OAUTH_REG"
+check_job_done "agy-job start (--settings=) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid4" "STUB_OK"
+
+jid5=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" "$JOB" start --print-command "dry run" 2>/dev/null); rc=$?
+check_job_id "agy-job start --print-command skips Consumer OAuth guard (valid job ID + dir)" "$rc" "$jid5" "$JOB_OAUTH_REG"
+check_job_done "agy-job start --print-command completes with exact rc=0 and prints agy command" "$JOB_OAUTH_REG/$jid5" "agy --model"
 
 echo ""
 if [ "$SKIP" -gt 0 ]; then
