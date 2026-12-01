@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # SessionStart hook: lightweight check that the Antigravity CLI (`agy`) is usable
-# and not configured with Consumer OAuth (Antigravity ToS §6).
+# and, when optional AGY_BLOCK_CONSUMER_OAUTH=1 policy is active, warns if
+# high-confidence Consumer OAuth is configured.
 # Warns on stderr but NEVER fails the session (always exits 0). The full health
 # check lives in scripts/doctor.sh — this one stays fast (no `agy models` network
 # call) so it doesn't slow every session start.
@@ -23,15 +24,15 @@ AUTH_LIB="$HERE/../scripts/lib/auth-check.sh"
 if [ -r "$AUTH_LIB" ]; then
   # shellcheck source=../scripts/lib/auth-check.sh
   . "$AUTH_LIB"
-  if ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
+  if agy_env_truthy "${AGY_BLOCK_CONSUMER_OAUTH:-}" && ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
     AUTH_LINE="$(agy_detect_auth_route "" 2>/dev/null || true)"
     AUTH_ROUTE=""; AUTH_CONF=""; AUTH_SRC=""
     IFS=$'\t' read -r AUTH_ROUTE AUTH_CONF AUTH_SRC <<EOF
 $AUTH_LINE
 EOF
     if [ "$AUTH_ROUTE" = "consumer" ] && [ "$AUTH_CONF" = "high" ]; then
-      echo "[antigravity] WARNING: Consumer OAuth detected ($AUTH_SRC) — driving agy from Claude Code breaches Antigravity ToS §6 (https://antigravity.google/terms) and delegations will be blocked (exit 11)." >&2
-      echo "[antigravity]   Switch to: '2. Use a Google Cloud project' (PayGo/Gemini Enterprise), AGY_ADC_AUTH=true, {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY, or https://github.com/google-gemini/gemini-api-cli" >&2
+      echo "[antigravity] WARNING: Consumer OAuth detected ($AUTH_SRC) while AGY_BLOCK_CONSUMER_OAUTH=1 is active — delegations will be blocked (exit 11)." >&2
+      echo "[antigravity]   Switch to: '2. Use a Google Cloud project' (PayGo/Gemini Enterprise), AGY_ADC_AUTH=true, {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY, or unset AGY_BLOCK_CONSUMER_OAUTH" >&2
     fi
   fi
 fi

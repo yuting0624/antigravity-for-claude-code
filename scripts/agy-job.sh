@@ -6,7 +6,7 @@
 # synchronously there instead; there is no later turn to collect the result.)
 #
 # Usage:
-#   agy-job.sh start  [agy-delegate options] "task"   # -> prints a JOB_ID, returns now (or exits 11 synchronously if Consumer OAuth is blocked)
+#   agy-job.sh start  [agy-delegate options] "task"   # -> prints a JOB_ID, returns now (or exits 11 synchronously if AGY_BLOCK_CONSUMER_OAUTH=1 blocks Consumer OAuth)
 #   agy-job.sh list                                    # jobs started from this dir
 #   agy-job.sh status <id>                             # running | done(rc) | failed | cancelled
 #   agy-job.sh result <id>                             # print stdout (+rc) when finished
@@ -209,7 +209,7 @@ rc_label() {
     4)  echo 'VERIFY failed — tests still red after the allowed fix-ups (agy-handoff)' ;;
     6)  echo 'TESTS modified — a protected --tests file was edited by the executor (agy-handoff)' ;;
     10) echo 'QUOTA / prepaid balance — retry later with --continue' ;;
-    11) echo 'AUTH / ToS blocked — sign in via a Google Cloud project (2. Use a Google Cloud project), set AGY_ADC_AUTH=true, or set modelProvider:"gemini" + GEMINI_API_KEY (Consumer OAuth is blocked under ToS §6)' ;;
+    11) echo 'AUTH / policy blocked (exit 11) — check agy sign-in, AGY_BLOCK_CONSUMER_OAUTH=1 policy, or Antigravity Terms' ;;
     12) echo 'TIMEOUT — raise --timeout or narrow scope (agy 1.1.28+: the PARTIAL reply is in the output, rc 0 on 1.1.28–1.4.x / rc 3 on 1.5.0+; --continue resumes the conversation)' ;;
     13) echo 'agy MISSING — install the Antigravity CLI' ;;
     14) echo 'MODEL unavailable — check `agy models` / tier remap' ;;
@@ -225,8 +225,9 @@ case "$cmd" in
   start)
     [ $# -ge 1 ] || die "start needs delegate args, e.g.  start --tier pro \"task\""
     [ -x "$DELEGATE" ] || die "delegate not executable: $DELEGATE"
-    # Synchronous pre-flight Consumer OAuth ToS §6 guard before creating a job dir or
-    # backgrounding (skips --print-command / -h / --help; mirrors scripts/agy-delegate.sh's
+    # Optional synchronous pre-flight Consumer OAuth policy guard (active when
+    # AGY_BLOCK_CONSUMER_OAUTH=1) before creating a job dir or backgrounding
+    # (skips --print-command / -h / --help; mirrors scripts/agy-delegate.sh's
     # option table and is pinned in lockstep against it by tests/run-tests.sh; --read-only
     # rejects explicit --settings in agy-delegate so no synthetic settings modeling is needed).
     job_settings="" job_model="" job_print_cmd=0 _prev_opt=""

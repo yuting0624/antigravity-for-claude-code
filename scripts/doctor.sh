@@ -566,12 +566,12 @@ if command -v agy >/dev/null 2>&1; then
   elif [ "$AGY_TIMED_OUT" -eq 0 ]; then
     # Empty WITHOUT a timeout kill: genuinely no models -> auth/network is the likely cause.
     bad "agy could not list models (not authenticated, or no network)"
-    info "fix: authenticate agy via a Google Cloud project (\`agy\` -> '2. Use a Google Cloud project', or \`agy acp --login\` over SSH/headless; on macOS SSH, agy 1.5.16+ reuses an unlocked login Keychain and falls back to file-stored OAuth when locked), set AGY_ADC_AUTH=true, or configure {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY"
+    info "fix: sign in via \`agy\` (personal OAuth or '2. Use a Google Cloud project' for Workspace/Vertex billing, or \`agy acp --login\` over SSH/headless; on macOS SSH, agy 1.5.16+ reuses an unlocked login Keychain and falls back to file-stored OAuth when locked), set AGY_ADC_AUTH=true, or configure {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY"
     info "if agy works interactively but is empty here, suspect a headless/no-TTY hang instead (see above)"
   fi
 fi
 
-# 3. agy GCP & auth-route config (Antigravity ToS §6 compliance check)
+# 3. agy Google Cloud & auth-route diagnostics (plus optional AGY_BLOCK_CONSUMER_OAUTH=1 policy)
 SETTINGS="$HOME/.gemini/antigravity-cli/settings.json"
 MPROV=""
 if [ -f "$SETTINGS" ]; then
@@ -590,38 +590,47 @@ $AUTH_LINE
 EOF
 case "$AUTH_ROUTE" in
   gateway)
-    ok "auth route: Enterprise LLM Gateway ($AUTH_SRC, compliant)" ;;
+    ok "auth route: Enterprise LLM Gateway ($AUTH_SRC)" ;;
   adc)
-    ok "auth route: Vertex AI Application Default Credentials (AGY_ADC_AUTH=${AGY_ADC_AUTH}, compliant)" ;;
+    ok "auth route: Vertex AI Application Default Credentials (AGY_ADC_AUTH=${AGY_ADC_AUTH})" ;;
   gemini_api_key)
     if [ -n "${GEMINI_API_KEY:-}" ]; then
-      ok "auth route: Gemini API key (modelProvider=gemini, GEMINI_API_KEY set, compliant)"
+      ok "auth route: Gemini API key (modelProvider=gemini, GEMINI_API_KEY set)"
     else
       warn "settings.json sets modelProvider=\"gemini\", but GEMINI_API_KEY is not set in this environment"
       info "fix: export GEMINI_API_KEY=... (agy exits non-zero without it when modelProvider is gemini)"
     fi ;;
   gcp)
-    ok "auth route: Google Cloud OAuth ($AUTH_SRC, compliant)" ;;
+    ok "auth route: Google Cloud OAuth ($AUTH_SRC)" ;;
   wif)
-    ok "auth route: Workload Identity Federation ($AUTH_SRC, compliant)" ;;
+    ok "auth route: Workload Identity Federation ($AUTH_SRC)" ;;
   consumer)
     if [ "$AUTH_CONF" = "high" ]; then
       if [ -n "$MODELS" ] || [ "$AUTH_SRC" = "oauth_token_file" ]; then
-        if agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
-          warn "auth route: Consumer OAuth detected ($AUTH_SRC) — bypassed by AGY_ALLOW_CONSUMER_OAUTH=${AGY_ALLOW_CONSUMER_OAUTH}"
-          info "driving agy from Claude Code under Consumer OAuth breaches Antigravity ToS §6 (https://antigravity.google/terms) and may trigger HTTP 403 / account restrictions"
+        if agy_env_truthy "${AGY_BLOCK_CONSUMER_OAUTH:-}"; then
+          if agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
+            warn "auth route: Consumer OAuth detected ($AUTH_SRC) — AGY_BLOCK_CONSUMER_OAUTH policy overridden by AGY_ALLOW_CONSUMER_OAUTH=${AGY_ALLOW_CONSUMER_OAUTH}"
+            info "unmodified agy -p is permitted under updated Antigravity Terms; unset AGY_BLOCK_CONSUMER_OAUTH if the policy is not needed, or switch to '2. Use a Google Cloud project' / AGY_ADC_AUTH=true"
+          else
+            bad "auth route: Consumer OAuth detected ($AUTH_SRC) — blocked by AGY_BLOCK_CONSUMER_OAUTH=1 policy"
+            info "AGY_BLOCK_CONSUMER_OAUTH=1 requires Google Cloud, Vertex AI ADC, Gemini API key, or Enterprise Gateway authentication"
+            info "fix: switch to '2. Use a Google Cloud project' (PayGo / Gemini Enterprise), export AGY_ADC_AUTH=true, set {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY, or unset AGY_BLOCK_CONSUMER_OAUTH"
+          fi
         else
-          bad "auth route: Consumer OAuth detected ($AUTH_SRC) — blocked under Antigravity ToS §6"
-          info "driving agy from third-party agents (Claude Code) under consumer plans (Free, Google AI Pro/Ultra, or Google Workspace signed in via '1. Google OAuth') is prohibited (https://antigravity.google/terms, https://antigravity.google/docs/faq)"
+          ok "auth route: consumer OAuth ($AUTH_SRC; permitted for unmodified agy -p under updated Antigravity Terms)"
+          info "Google Workspace users wanting Gemini 4 / Vertex billing should still use '2. Use a Google Cloud project' or AGY_ADC_AUTH=true; set AGY_BLOCK_CONSUMER_OAUTH=1 to require Google Cloud / API-key auth"
         fi
-        info "fix: switch to '2. Use a Google Cloud project' (PayGo / Gemini Enterprise), export AGY_ADC_AUTH=true, set {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY, or use https://github.com/google-gemini/gemini-api-cli"
       else
-        info "prior Consumer OAuth onboarding history found ($AUTH_SRC), but agy is not currently authenticated — when signing in, choose '2. Use a Google Cloud project' instead of '1. Google OAuth'"
+        info "prior Consumer OAuth onboarding history found ($AUTH_SRC), but agy is not currently authenticated — sign in via \`agy\` (Google Workspace users wanting Gemini 4 / Vertex billing should choose '2. Use a Google Cloud project')"
       fi
     fi ;;
   unknown_oauth)
-    warn "auth route: OAuth login detected ($AUTH_SRC), but consumer vs. Google Cloud auth method could not be determined"
-    info "delegations will not block on ambiguous state; verify you signed in via '2. Use a Google Cloud project' (PayGo / Gemini Enterprise), AGY_ADC_AUTH=true, or {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY" ;;
+    if agy_env_truthy "${AGY_BLOCK_CONSUMER_OAUTH:-}" && ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
+      warn "auth route: OAuth login detected ($AUTH_SRC), but consumer vs. Google Cloud auth method could not be determined while AGY_BLOCK_CONSUMER_OAUTH=1 is active"
+      info "delegations will not block on ambiguous state; verify you signed in via '2. Use a Google Cloud project' (PayGo / Gemini Enterprise), AGY_ADC_AUTH=true, or {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY"
+    else
+      ok "auth route: OAuth login ($AUTH_SRC; mixed consumer/Google Cloud onboarding history)"
+    fi ;;
 esac
 if [ -n "${GEMINI_API_KEY:-}" ] && [ "$AUTH_ROUTE" != "gemini_api_key" ] && [ "$MPROV" != "gemini" ]; then
   warn "GEMINI_API_KEY is set, but ${SETTINGS/#$HOME/~} does not set \"modelProvider\": \"gemini\""

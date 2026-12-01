@@ -6,49 +6,59 @@ the plugin version, agy version/auth route, and platform warnings.
 
 ---
 
-## exit 11: Consumer OAuth blocked (`CONSUMER_OAUTH_BLOCKED`) or Terms of Service 403 (`TOS_BLOCKED`)
+## exit 11: Policy block (`CONSUMER_OAUTH_BLOCKED`) or Terms of Service 403 (`TOS_BLOCKED`)
 
-**Cause:** Per [Antigravity Additional Terms §6](https://antigravity.google/terms), the
-[Antigravity FAQ](https://antigravity.google/docs/faq), and
-[Google AI Forum #200310](https://discuss.ai.google.dev/t/can-i-use-my-antigravity-subscription-with-my-own-orchestrator-personal-use-my-pc-only/200310),
-driving `agy` from a third-party coding agent such as Claude Code under a **consumer
-Antigravity login** (Free, Google AI Pro / Ultra, or a **Google Workspace account signed
-in via `1. Google OAuth`**) is prohibited — even on a single personal machine with an
-unmodified `agy` binary — and can trigger automated HTTP 403 / account restrictions.
+**Cause:**
+- **`CONSUMER_OAUTH_BLOCKED` (opt-in policy `AGY_BLOCK_CONSUMER_OAUTH=1`):** Per the
+  **2026-12-01** update to [Antigravity Additional Terms §6](https://antigravity.google/terms)
+  and the [Antigravity FAQ](https://antigravity.google/docs/faq), running the unmodified
+  `agy` CLI in headless mode (`agy -p`) as a tool or subagent from Claude Code is
+  **explicitly permitted** — so since **`v0.32.2`**, Consumer OAuth is **allowed by
+  default**. You only hit `CONSUMER_OAUTH_BLOCKED` when `AGY_BLOCK_CONSUMER_OAUTH=1`
+  (or `true`/`on`) is set in your environment to enforce a corporate Google Cloud /
+  Gemini API key / Enterprise Gateway policy: `agy-delegate`, `agy-handoff`, and
+  `agy-job start` inspect auth metadata without reading OS Keychain secrets (probing
+  `python3` / `python` / `py -3` with a pure-POSIX shell fallback) and fail closed
+  synchronously with **`exit 11`** (`AGY_SIGNAL CONSUMER_OAUTH_BLOCKED`, creating no
+  background job) when high-confidence Consumer OAuth is detected.
+- **`TOS_BLOCKED` (runtime HTTP 403 `"violation of Terms of Service"`):** Still classified
+  as non-retryable **`exit 11`**. Under the updated Terms & FAQ, extracting/reusing
+  Antigravity OAuth tokens directly inside third-party software outside the official `agy`
+  runtime, modifying/bypassing the runtime or repurposing `agy` as a raw model proxy for
+  an external agent loop or inference backend, and sharing/pooling/reselling entitlements
+  remain prohibited. Suspensions apply **only to Antigravity access** with an appeal path
+  for re-enablement and have **no impact on your broader Google account**.
 
-Since **`v0.32.0`** (and **`v0.32.1`** for `agy-job start` and environments without
-`python3`), `agy-delegate`, `agy-handoff`, and `agy-job start` inspect auth metadata
-without reading OS Keychain secrets (probing `python3` / `python` / `py -3` with a
-pure-POSIX shell fallback) and fail closed synchronously with **`exit 11`** (`AGY_SIGNAL
-CONSUMER_OAUTH_BLOCKED`, creating no background job) before invoking `agy` whenever
-high-confidence Consumer OAuth is detected. Runtime HTTP 403 `"violation of Terms of Service"`
-errors also classify as non-retryable **`exit 11`** (`TOS_BLOCKED`).
-
-**Fix (pick any ToS-compliant route):**
-1. **Google Cloud project OAuth (Pay As You Go or Gemini Enterprise):**
-   Run `agy` interactively → `/logout` → choose **`2. Use a Google Cloud project`** →
-   **`1. Continue with Google Cloud`** → **`2. Pay As You Go`** or **`1. Subscriptions`**
-   (Gemini Enterprise).
-2. **Vertex AI Application Default Credentials (headless / VM / CI):**
-   ```bash
-   gcloud auth application-default login   # or use an attached GCP VM service account
-   export AGY_ADC_AUTH=true                # accepted values: true, 1, on (not "yes")
-   export GOOGLE_CLOUD_PROJECT=<your-gcp-project-id>
-   export GOOGLE_CLOUD_LOCATION=global
-   ```
-3. **Gemini API key** (governed by the [Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms) rather than Antigravity ToS §6; standard API terms such as Unpaid vs. Paid data handling, EEA/UK/CH Paid requirement, and non-distillation / key security still apply):
-   Add `{"modelProvider": "gemini"}` to `~/.gemini/antigravity-cli/settings.json` **and**
-   export `GEMINI_API_KEY=<key>`. Per [Antigravity CLI install docs](https://antigravity.google/docs/install),
-   setting `GEMINI_API_KEY` alone without `"modelProvider": "gemini"` has no effect — `agy`
-   continues using OAuth, and `agy-doctor` warns explicitly when it sees that trap.
-4. **Lightweight stateless API-key calls without GCP setup:**
-   Use the official [`google-gemini/gemini-api-cli`](https://github.com/google-gemini/gemini-api-cli)
-   (`gemini-api install-skill --agent claude-code`).
-
-*(Human-only escape hatch: `export AGY_ALLOW_CONSUMER_OAUTH=1` in your shell or
-`~/.claude/settings.json` `env` bypasses the pre-flight block if you explicitly accept the
-ToS §6 risk. It is intentionally environment-only — never a CLI flag — so Claude and the
-`antigravity-delegate` subagent cannot bypass the guard automatically.)*
+**Fix:**
+- **If `AGY_BLOCK_CONSUMER_OAUTH=1` is set by mistake** and personal Consumer OAuth is
+  permitted in your environment, unset `AGY_BLOCK_CONSUMER_OAUTH` in your shell or
+  `~/.claude/settings.json` `env` (or export `AGY_ALLOW_CONSUMER_OAUTH=1` as a human-only
+  shell override when `AGY_BLOCK_CONSUMER_OAUTH=1` is inherited; both are intentionally
+  environment-only — never CLI flags — so Claude and the `antigravity-delegate` subagent
+  cannot alter policy automatically).
+- **If you hit a runtime HTTP 403 (`TOS_BLOCKED`)**: verify you are running an unmodified
+  `agy` binary without credential extraction or proxying, use Antigravity's appeal path for
+  re-enablement if needed, or switch to one of the Google Cloud / API-key routes below.
+- **Or switch to a Google Cloud / API-key route:**
+  1. **Google Cloud project OAuth (Pay As You Go or Gemini Enterprise):**
+     Run `agy` interactively → `/logout` → choose **`2. Use a Google Cloud project`** →
+     **`1. Continue with Google Cloud`** → **`2. Pay As You Go`** or **`1. Subscriptions`**
+     (Gemini Enterprise).
+  2. **Vertex AI Application Default Credentials (headless / VM / CI):**
+     ```bash
+     gcloud auth application-default login   # or use an attached Google Cloud VM service account
+     export AGY_ADC_AUTH=true                # accepted values: true, 1, on (not "yes")
+     export GOOGLE_CLOUD_PROJECT=<your-gcp-project-id>
+     export GOOGLE_CLOUD_LOCATION=global
+     ```
+  3. **Gemini API key** (governed by the [Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms); standard API terms such as Unpaid vs. Paid data handling, EEA/UK/CH Paid requirement, and non-distillation / key security apply):
+     Add `{"modelProvider": "gemini"}` to `~/.gemini/antigravity-cli/settings.json` **and**
+     export `GEMINI_API_KEY=<key>`. Per [Antigravity CLI install docs](https://antigravity.google/docs/install),
+     setting `GEMINI_API_KEY` alone without `"modelProvider": "gemini"` has no effect — `agy`
+     continues using OAuth, and `agy-doctor` warns explicitly when it sees that trap.
+  4. **Lightweight stateless API-key calls without Google Cloud setup:**
+     Use the official [`google-gemini/gemini-api-cli`](https://github.com/google-gemini/gemini-api-cli)
+     (`gemini-api install-skill --agent claude-code`).
 
 ---
 
@@ -211,7 +221,7 @@ On classifiable failures the wrapper prints a machine-readable line to stderr:
 | 4 | verification still failing after the allowed fix-ups (`agy-handoff` only) | read the failing verification output in the report; re-run with a sharper requirement or take over |
 | 6 | a named `--tests` file was modified by the executor (`agy-handoff` only) | reject the result (`git checkout -- <tests>`) and re-run stating why the test is right |
 | 10 | quota / rate limit (incl. Google AI credits, Vertex / Gemini API spend-cap or prepay exhaustion on agy ≥ 1.2.12, and `agy 1.5.17+` Gemini Enterprise prepaid wallet exhaustion `"Your organization's prepaid balance is insufficient..."` / `RESOURCE_EXHAUSTED`; since `agy 1.5.10`, transient rate limits back off up to `4m` while spend-cap, prepaid-balance, and enterprise weekly-quota exhaustion fail immediately without retrying) | wait or top up credits / prepaid balance / raise spend cap, then resume the same conversation with `--continue` (or `-r <id>` / `--resume <id>`) |
-| 11 | auth / ToS blocked — `AUTH_REQUIRED` (not signed in, or `"modelProvider": "gemini"` without `GEMINI_API_KEY`), pre-flight `CONSUMER_OAUTH_BLOCKED` (`v0.32.0+` fail-closed guard on Consumer OAuth / Workspace `1. Google OAuth`), or runtime HTTP 403 `TOS_BLOCKED` (`"violation of Terms of Service"`, non-retryable) | switch to a ToS-compliant route: `agy` → `/logout` → `2. Use a Google Cloud project` (or `agy acp --login` over SSH; on macOS over SSH, `agy 1.5.16+` reuses an unlocked login Keychain and falls back to `~/.gemini/antigravity-cli/antigravity-oauth-token` when locked), export `AGY_ADC_AUTH=true`, or set `{"modelProvider": "gemini"}` + `GEMINI_API_KEY` (see the `exit 11` section above) |
+| 11 | auth / policy blocked — `AUTH_REQUIRED` (not signed in, or `"modelProvider": "gemini"` without `GEMINI_API_KEY`), opt-in pre-flight `CONSUMER_OAUTH_BLOCKED` (when `AGY_BLOCK_CONSUMER_OAUTH=1` is set and Consumer OAuth / Workspace `1. Google OAuth` is detected), or runtime HTTP 403 `TOS_BLOCKED` (`"violation of Terms of Service"`, non-retryable; Antigravity access only with an appeal path) | run `agy` to sign in (or `agy` → `/logout` → `2. Use a Google Cloud project` for Workspace/Vertex billing; `agy acp --login` over SSH — on macOS over SSH, `agy 1.5.16+` reuses an unlocked login Keychain and falls back to `~/.gemini/antigravity-cli/antigravity-oauth-token` when locked), export `AGY_ADC_AUTH=true`, set `{"modelProvider": "gemini"}` + `GEMINI_API_KEY`, or unset `AGY_BLOCK_CONSUMER_OAUTH` if personal Consumer OAuth is permitted (see the `exit 11` section above) |
 | 12 | timeout (agy's own, the wall-clock guard, or — agy 1.1.28+ — a `--print-timeout` that expired mid-turn or while waiting on background tasks: agy 1.1.28–1.4.x returns the **partial** reply with rc 0, and agy 1.5.0+ exits 3 with `finished_reason: "print_timeout"` / `AGY_ERROR` `"reason":"print_timeout"`; the wrapper prints any partial reply and exits 12. Note `agy 1.5.10+` raises rate-limit retry backoff up to `4m` and silent-thinking stream idle timeout to `10m`, which can exceed the `5m` read-run default — pass `--timeout 15m` when needed, and on `agy 1.5.15+` use `AGY_CLI_AUTO_COMPACT_OVERRIDE` — raw tokens, `K`/`M`, or `%` — to tune automatic context compaction. In `agy-handoff`, exit 12 is returned when an executor call timed out and verification also failed — if the tests pass despite a timed-out turn, `agy-handoff` exits 0. Not a timeout: a complete JSON `SUCCESS` reply after which agy never exits — agy 1.4.4, [antigravity-cli#1313](https://github.com/google-antigravity/antigravity-cli/issues/1313) — is printed, warned about on stderr, and exits 0 once the wall-clock guard kills agy) | raise `--timeout` (e.g. `--timeout 15m`), narrow the task, or `--continue` / `-r <id>` the same conversation; on Windows see the hang section above |
 | 13 | agy not on PATH | install the Antigravity CLI |
 | 14 | model unavailable | the `--model` / `tier_*` / `default_model` name isn't in `agy models` or isn't entitled in this plan/project/location (agy ≥ 1.1.2 hard-fails instead of silently downgrading). An **unremapped** `--tier pro`, `--tier flash`, or `--tier flash-lo` (`lite`) automatically resolves plan-entitled fallbacks (`pro`: Neon → Carbon → Argon → `Gemini 3.1 Pro` → `Gemini 3.1 Pro (High)` → `Gemini 3.1 Pro (Low)` → Hydrogen → `Gemini 3.8 Flash (High)`; `flash`: Hydrogen → `Gemini 3.8 Flash (High)` → `Gemini 3.7 Flash (High)` → `Gemini 3.6 Flash (High)` → `Gemini 3.5 Flash`; `flash-lo`: Hydrogen Low → `Gemini 3.8 Flash (Low)` → `Gemini 3.5 Flash Lite` → `Gemini 3.7 Flash (Low)` → `Gemini 3.1 Flash Lite`): on `agy 1.5.x` (primary `Gemini 4 Neon (High/XHigh)` measured manually on Linux with `agy 1.5.14` and `1.5.16`, alongside `Gemini 4 Hydrogen (High/Low/XHigh)`, `Gemini 4 Carbon (High/Medium)`, and `Gemini 4 Argon (High)` via Vertex AI ADC `AGY_ADC_AUTH=true` and the 1-hop `Neon → Carbon (High)` fallback on `agy 1.5.9`), it parses `Available models:` from the error output to jump directly to the first entitled candidate in a single retry (or exit 14 immediately if none match), and caches the resolved model for 6 hours in `~/.cache/antigravity-claude/tier-models-v1.tsv` keyed by `(agy binary stat, OAuth presence bit, settings.json & onboarding.json POSIX cksum, auth env, tier)` (also pre-seeded by `agy-doctor`). Explicit `tier_*` remaps and `--model` never fall back — run `agy models` and fix the name (note: on Consumer OAuth, legacy 3P `Claude Sonnet 4.6`, `Claude Opus 4.6 (Thinking)`, and `GPT-OSS 120B` sunset on **2026-11-30** in favor of paid Pro/Ultra `Claude Sonnet 5.5` / `Claude Opus 5.5`; for Google Workspace accounts missing Gemini 4 under OAuth, see below) |
@@ -241,8 +251,8 @@ command the task never needed.
 **Symptom:** signing in to `agy` with a Google Workspace account shows only starter models in `agy models` (e.g. `Gemini 3.8 Flash (High/Medium/Low)` — no `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, or `Gemini 4 Argon`; note that on Consumer OAuth, legacy 3P models `Claude Sonnet 4.6`, `Claude Opus 4.6 (Thinking)`, and `GPT-OSS 120B` sunset effective **2026-11-30**, with paid Google AI Pro / Ultra plans moving to `Claude Sonnet 5.5` and `Claude Opus 5.5`), even when `~/.gemini/antigravity-cli/settings.json` already configures `"gcp": {"project": "<project>", "location": "global"}` or Google Workspace licenses are assigned.
 
 **Cause** (observed manually on Linux with `agy 1.5.9` by inspecting `antigravity-oauth-token` and CLI logs):
-- Choosing **`1. Google OAuth`** during interactive login stores a consumer OAuth token (`"auth_method": "consumer"` in `~/.gemini/antigravity-cli/antigravity-oauth-token`). Observed on `agy 1.5.9`, consumer OAuth ignores `settings.json`'s `"gcp"` block at runtime (it only pre-fills interactive GCP setup prompts), and Google Workspace accounts cannot subscribe to consumer Google One AI Pro / Ultra plans — so they resolve to Antigravity's starter quota regardless of Google Workspace Admin Console licenses (even Workspace AI add-ons do not unlock Gemini 4 on the consumer OAuth path).
-- Furthermore, driving `agy` from Claude Code under Consumer OAuth violates [Antigravity Additional Terms §6](https://antigravity.google/terms) (see the **`exit 11` section above**), so since `v0.32.0` (`v0.32.1` for `agy-job start`) `agy-delegate`, `agy-handoff`, and `agy-job start` block Consumer OAuth synchronously by default (`exit 11`) instead of silently falling back on a starter consumer token. Direct access to primary `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, and `Gemini 4 Argon` — and ToS-compliant delegation — requires Google Cloud project auth, Vertex AI ADC, or a Gemini API key (`"modelProvider": "gemini"` + `GEMINI_API_KEY`).
+- Choosing **`1. Google OAuth`** during interactive login stores a consumer OAuth token (`"auth_method": "consumer"` in `~/.gemini/antigravity-cli/antigravity-oauth-token`). Observed on `agy 1.5.9`, consumer OAuth ignores `settings.json`'s `"gcp"` block at runtime (it only pre-fills interactive Google Cloud setup prompts), and Google Workspace accounts cannot subscribe to consumer Google One AI Pro / Ultra plans — so they resolve to Antigravity's starter quota regardless of Google Workspace Admin Console licenses (even Workspace AI add-ons do not unlock Gemini 4 on the consumer OAuth path).
+- While running unmodified `agy -p` under personal Consumer OAuth is permitted by the `2026-12-01` [Antigravity Terms §6](https://antigravity.google/terms) update (and allowed by default since `v0.32.2`), Google Workspace users still need Google Cloud project auth (`2. Use a Google Cloud project`), Vertex AI ADC (`AGY_ADC_AUTH=true`), or a Gemini API key (`"modelProvider": "gemini"` + `GEMINI_API_KEY`) for direct access to primary `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, and `Gemini 4 Argon` and centralized Vertex billing. Teams that want to prevent accidental `1. Google OAuth` usage can set `AGY_BLOCK_CONSUMER_OAUTH=1` to fail closed synchronously (`exit 11`).
 
 **Fix** (pick either — no Google Workspace Admin Console change needed):
 1. **Persistent OAuth login bound to a Google Cloud project (no env vars needed):** run `agy` interactively, run `/logout`, and sign back in selecting **`2. Use a Google Cloud project`** → **`1. Continue with Google Cloud`** → **`2. Pay As You Go`** (bills Vertex AI usage directly to your Google Cloud project; no seat license required) or **`1. Subscriptions`** (if your account holds an active Google Cloud **Gemini Enterprise** license; legacy Gemini Code Assist Standard/Enterprise SKUs do not entitle Antigravity). Confirm your project ID and `global` location — this saves `"auth_method": "gcp"` in `antigravity-oauth-token`.

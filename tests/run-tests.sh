@@ -21,7 +21,7 @@ export HOME="$TMP/home"
 mkdir -p "$HOME"
 export AGY_ADMIN_SETTINGS_PATH="$TMP/nonexistent-admin-settings.json"
 unset AGY_ADC_AUTH AGY_LLM_GATEWAY_URL AGY_GATEWAY_URL GEMINI_API_KEY \
-      AGY_ALLOW_CONSUMER_OAUTH AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+      AGY_BLOCK_CONSUMER_OAUTH AGY_ALLOW_CONSUMER_OAUTH AGY_CLI_FORCE_FILE_TOKEN_STORAGE
 # SKIP is separate from PASS on purpose: a check that could not run is not a check that
 # passed. The CHANGELOG-placement gate needs a PR base, so it is skipped on a local run
 # and on push, and counting it green there would hide the fact that nothing judged it.
@@ -3313,14 +3313,14 @@ pjson_chk=$(ROOT="$ROOT" python3 - <<'PY'
 import json, os
 pj = json.load(open(os.path.join(os.environ["ROOT"], ".claude-plugin", "plugin.json")))
 uc = pj["userConfig"]
-assert pj["version"] == "0.32.1", pj["version"]
+assert pj["version"] == "0.32.2", pj["version"]
 assert uc["timeout"]["default"] == "", uc["timeout"]["default"]
 assert uc["tier_neon"]["default"] == "", uc["tier_neon"]["default"]
 assert uc["tier_carbon"]["default"] == "", uc["tier_carbon"]["default"]
 print("OK")
 PY
 )
-check "plugin.json 0.32.1 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
+check "plugin.json 0.32.2 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
 
 # 2. Issue #123 Item 1: CLI flag / option errors -> exit 16 CLI_FLAG_ERROR (never exit 15 or 12)
 fl1_out=$(STUB_MODE=flag_undef_singular "$DELEGATE" "hi" 2>&1); fl1_rc=$?
@@ -3665,7 +3665,7 @@ chmod +x "$DOC_UNAUTH/agy"
 doc_kc_out="$(HOME="$DOC159_H" PATH="$DOC_UNAUTH:$PATH" bash "$ROOT/scripts/doctor.sh" 2>&1 || true)"
 check "doctor unauthenticated hint notes agy 1.5.16+ macOS SSH unlocked Keychain reuse" 0 0 "unlocked login Keychain" "$doc_kc_out"
 
-echo "== v0.32.0 Consumer OAuth ToS §6 Guard & agy 1.5.17–1.5.20 Catch-Up =="
+echo "== v0.32.0–v0.32.2 Consumer OAuth Policy Guard (Default-Allow + Opt-In Block) & agy 1.5.17–1.5.20 Catch-Up =="
 
 # Helper to invoke agy_detect_auth_route cleanly in an isolated subshell
 detect_route() { # $1=home, $2=custom_settings (optional), env vars passed by caller
@@ -3830,105 +3830,156 @@ printf '2026-11-30 INFO applyAuthResult: authMethod=adc\n' > "$AH_ONB/.gemini/an
 r="$(detect_route "$AH_ONB")"
 check "auth-check: mixed onboarding + cli.log adc -> unknown_oauth/low" 0 0 "$(printf 'unknown_oauth\tlow\tonboarding.json')" "$r"
 
-# 2. agy-delegate.sh fail-closed Consumer OAuth guard, opt-out, dry-run, and runtime ToS 403
+# 2. agy-delegate.sh default-allow Consumer OAuth, opt-in AGY_BLOCK_CONSUMER_OAUTH=1, override, dry-run, and runtime ToS 403
 CONS_CNT="$TMP/cons-cnt"; rm -f "$CONS_CNT"
-out=$(HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "agy-delegate blocks Consumer OAuth file token -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
-check "agy-delegate block message cites GCP/ADC/API-key/gemini-api-cli remediation" 11 "$rc" "gemini-api-cli" "$out"
+
+# Default (AGY_BLOCK_CONSUMER_OAUTH unset): Consumer OAuth passes cleanly with zero block and zero stderr warning
+out_def_err="$TMP/cons-def-err"; rm -f "$out_def_err"
+out=$(HOME="$AH_CONS" STUB_MODE=text "$DELEGATE" "hi" 2>"$out_def_err"); rc=$?
+check "agy-delegate allows Consumer OAuth file token by default -> exit 0 + STUB_OK" 0 "$rc" "STUB_OK" "$out"
+def_err="$(cat "$out_def_err" 2>/dev/null || true)"
+if [ -n "$def_err" ]; then
+  echo "FAIL: agy-delegate emitted unexpected stderr on Consumer OAuth by default: $def_err"; FAIL=$((FAIL+1))
+else echo "ok: agy-delegate emits zero stderr warnings for Consumer OAuth by default"; PASS=$((PASS+1)); fi
+
+# Non-truthy AGY_BLOCK_CONSUMER_OAUTH=yes does NOT block (only 1|true|on)
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=yes STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate allows Consumer OAuth when AGY_BLOCK_CONSUMER_OAUTH=yes (only 1|true|on)" 0 "$rc" "STUB_OK" "$out"
+
+# Opt-in AGY_BLOCK_CONSUMER_OAUTH=1|true|on blocks synchronously with exit 11 + zero agy calls
+rm -f "$CONS_CNT"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks Consumer OAuth when AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+check "agy-delegate block message cites AGY_BLOCK_CONSUMER_OAUTH=1 and gemini-api-cli remediation" 11 "$rc" "gemini-api-cli" "$out"
+check "agy-delegate block message names AGY_BLOCK_CONSUMER_OAUTH policy" 11 "$rc" "AGY_BLOCK_CONSUMER_OAUTH" "$out"
 if [ -e "$CONS_CNT" ]; then
-  echo "FAIL: agy-delegate invoked agy despite Consumer OAuth block (calls=$(cat "$CONS_CNT"))"; FAIL=$((FAIL+1))
-else echo "ok: agy-delegate makes ZERO agy calls when Consumer OAuth is blocked"; PASS=$((PASS+1)); fi
+  echo "FAIL: agy-delegate invoked agy despite AGY_BLOCK_CONSUMER_OAUTH=1 (calls=$(cat "$CONS_CNT"))"; FAIL=$((FAIL+1))
+else echo "ok: agy-delegate makes ZERO agy calls when AGY_BLOCK_CONSUMER_OAUTH=1 blocks"; PASS=$((PASS+1)); fi
 
-# --print-command dry run is NOT blocked on Consumer OAuth
-out=$(HOME="$AH_CONS" "$DELEGATE" --print-command "hi" 2>&1); rc=$?
-check "agy-delegate --print-command skips Consumer OAuth block (exit 0)" 0 "$rc" "agy --model" "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=true STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks Consumer OAuth when AGY_BLOCK_CONSUMER_OAUTH=true -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=on STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks Consumer OAuth when AGY_BLOCK_CONSUMER_OAUTH=on -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 
-# Human-only opt-out AGY_ALLOW_CONSUMER_OAUTH=1|true|on allows (yes does NOT!)
-out=$(HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "agy-delegate allows Consumer OAuth when AGY_ALLOW_CONSUMER_OAUTH=1" 0 "$rc" "STUB_OK" "$out"
-out=$(HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=yes STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "agy-delegate still blocks when AGY_ALLOW_CONSUMER_OAUTH=yes (only 1|true|on)" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+# --print-command dry run is NOT blocked even when AGY_BLOCK_CONSUMER_OAUTH=1
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 "$DELEGATE" --print-command "hi" 2>&1); rc=$?
+check "agy-delegate --print-command skips AGY_BLOCK_CONSUMER_OAUTH=1 block (exit 0)" 0 "$rc" "agy --model" "$out"
 
-# Subagent security gate blocks all three AGY_ALLOW_CONSUMER_OAUTH=1 env bypass shapes with exact reasons
+# Human-only override AGY_ALLOW_CONSUMER_OAUTH=1|true|on overrides AGY_BLOCK_CONSUMER_OAUTH=1 (yes does NOT!)
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ALLOW_CONSUMER_OAUTH=1 STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate allows Consumer OAuth when AGY_ALLOW_CONSUMER_OAUTH=1 overrides AGY_BLOCK_CONSUMER_OAUTH=1" 0 "$rc" "STUB_OK" "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ALLOW_CONSUMER_OAUTH=yes STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate still blocks when AGY_BLOCK_CONSUMER_OAUTH=1 and AGY_ALLOW_CONSUMER_OAUTH=yes (only 1|true|on)" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+
+# Subagent security gate blocks env bypass shapes for both AGY_ALLOW_CONSUMER_OAUTH and AGY_BLOCK_CONSUMER_OAUTH with exact reasons
 out=$(gate_cmd_err 'AGY_ALLOW_CONSUMER_OAUTH=1 agy-delegate "hi"'); rc=$?
 check "gate: blocks inline AGY_ALLOW_CONSUMER_OAUTH=1 env prefix (exact reason)" 2 "$rc" "the first command is not agy-delegate, agy-job or agy-handoff" "$out"
 out=$(gate_cmd_err 'env AGY_ALLOW_CONSUMER_OAUTH=1 agy-delegate "hi"'); rc=$?
 check "gate: blocks 'env AGY_ALLOW_CONSUMER_OAUTH=1' wrapper bypass (exact reason)" 2 "$rc" "the first command is not agy-delegate, agy-job or agy-handoff" "$out"
 out=$(gate_cmd_err 'export AGY_ALLOW_CONSUMER_OAUTH=1; agy-delegate "hi"'); rc=$?
 check "gate: blocks 'export AGY_ALLOW_CONSUMER_OAUTH=1; ...' chaining bypass (exact reason)" 2 "$rc" "unquoted ';' (command separator)" "$out"
+out=$(gate_cmd_err 'AGY_BLOCK_CONSUMER_OAUTH=0 agy-delegate "hi"'); rc=$?
+check "gate: blocks inline AGY_BLOCK_CONSUMER_OAUTH=0 env prefix (exact reason)" 2 "$rc" "the first command is not agy-delegate, agy-job or agy-handoff" "$out"
+out=$(gate_cmd_err 'env -u AGY_BLOCK_CONSUMER_OAUTH agy-delegate "hi"'); rc=$?
+check "gate: blocks 'env -u AGY_BLOCK_CONSUMER_OAUTH' wrapper bypass (exact reason)" 2 "$rc" "the first command is not agy-delegate, agy-job or agy-handoff" "$out"
+out=$(gate_cmd_err 'unset AGY_BLOCK_CONSUMER_OAUTH; agy-delegate "hi"'); rc=$?
+check "gate: blocks 'unset AGY_BLOCK_CONSUMER_OAUTH; ...' chaining bypass (exact reason)" 2 "$rc" "unquoted ';' (command separator)" "$out"
 
-# Compliant routes pass even when Consumer OAuth file token exists on disk
-out=$(HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "agy-delegate allows AGY_ADC_AUTH=true even when consumer file token exists" 0 "$rc" "STUB_OK" "$out"
-out=$(HOME="$AH_CONS" AGY_ADC_AUTH=yes STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "agy-delegate blocks AGY_ADC_AUTH=yes when consumer file token exists" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
-out=$(HOME="$AH_CONS" GEMINI_API_KEY="sk-dummy" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "agy-delegate blocks bare GEMINI_API_KEY without modelProvider=gemini" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
-out=$(HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$DELEGATE" --settings '{"modelProvider":"gemini"}' "hi" 2>&1); rc=$?
-check "agy-delegate allows --settings modelProvider=gemini over consumer token" 0 "$rc" "STUB_OK" "$out"
+# Compliant routes pass under AGY_BLOCK_CONSUMER_OAUTH=1 even when Consumer OAuth file token exists on disk
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ADC_AUTH=true STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate allows AGY_ADC_AUTH=true under AGY_BLOCK_CONSUMER_OAUTH=1 even when consumer token exists" 0 "$rc" "STUB_OK" "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ADC_AUTH=yes STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks AGY_ADC_AUTH=yes under AGY_BLOCK_CONSUMER_OAUTH=1 when consumer token exists" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 GEMINI_API_KEY="sk-dummy" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks bare GEMINI_API_KEY without modelProvider=gemini under AGY_BLOCK_CONSUMER_OAUTH=1" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$DELEGATE" --settings '{"modelProvider":"gemini"}' "hi" 2>&1); rc=$?
+check "agy-delegate allows --settings modelProvider=gemini over consumer token under AGY_BLOCK_CONSUMER_OAUTH=1" 0 "$rc" "STUB_OK" "$out"
 
-# OS keyring consumer-only onboarding.json blocks; ambiguous unknown_oauth does NOT block
+# OS keyring consumer-only onboarding.json: allowed by default; blocks under AGY_BLOCK_CONSUMER_OAUTH=1; ambiguous unknown_oauth never blocks
 AH_ONB_CONS="$TMP/ah-onb-cons"; mkdir -p "$AH_ONB_CONS/.gemini/antigravity-cli/cache"
 printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false,"previousAuthMethod":""}\n' > "$AH_ONB_CONS/.gemini/antigravity-cli/cache/onboarding.json"
+out=$(HOME="$AH_ONB_CONS" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate allows OS-keyring consumer-only onboarding.json by default -> exit 0" 0 "$rc" "STUB_OK" "$out"
 rm -f "$CONS_CNT"
-out=$(HOME="$AH_ONB_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "agy-delegate blocks OS-keyring consumer-only onboarding.json -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(HOME="$AH_ONB_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate blocks OS-keyring consumer-only onboarding.json under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 [ ! -e "$CONS_CNT" ] && { echo "ok: OS-keyring consumer block makes ZERO agy calls"; PASS=$((PASS+1)); } || { echo "FAIL: OS-keyring block invoked agy"; FAIL=$((FAIL+1)); }
 
 AH_ONB_AMB="$TMP/ah-onb-amb"; mkdir -p "$AH_ONB_AMB/.gemini/antigravity-cli/cache"
 printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true,"previousAuthMethod":""}\n' > "$AH_ONB_AMB/.gemini/antigravity-cli/cache/onboarding.json"
-out=$(HOME="$AH_ONB_AMB" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "agy-delegate does NOT block ambiguous unknown_oauth (exit 0)" 0 "$rc" "STUB_OK" "$out"
+out=$(HOME="$AH_ONB_AMB" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "agy-delegate does NOT block ambiguous unknown_oauth even under AGY_BLOCK_CONSUMER_OAUTH=1 (exit 0)" 0 "$rc" "STUB_OK" "$out"
 
-# Runtime HTTP 403 ToS violation -> exit 11 TOS_BLOCKED (non-retryable); prose mention stays exit 0
+# Runtime HTTP 403 ToS violation -> exit 11 TOS_BLOCKED (non-retryable, Antigravity-only scope + appeal path); prose mention stays exit 0
 out=$(STUB_JSON_CAPABLE=1 STUB_MODE=tos_403 "$DELEGATE" "hi" 2>&1); rc=$?
 check "runtime ToS 403 ('violation of Terms of Service') -> exit 11 + TOS_BLOCKED" 11 "$rc" '"status":"TOS_BLOCKED"' "$out"
 check "runtime ToS 403 is non-retryable (retry empty)" 11 "$rc" '"retry":""' "$out"
+check "runtime ToS 403 message notes Antigravity-only appeal scope" 11 "$rc" "appeal path" "$out"
 out=$(STUB_MODE=tos_403_alt "$DELEGATE" "hi" 2>&1); rc=$?
 check "runtime ToS 403 ('Terms of Service violation') -> exit 11 + TOS_BLOCKED" 11 "$rc" '"status":"TOS_BLOCKED"' "$out"
 out=$(STUB_JSON_CAPABLE=1 STUB_MODE=json_reply_mentions_tos "$DELEGATE" "explain tos" 2>/dev/null); rc=$?
 check "model reply quoting 'violation of Terms of Service' stays exit 0" 0 "$rc" "JSONBODY" "$out"
 
-# 3. agy-handoff.sh pre-flight Consumer OAuth guard (BEFORE --background & agy --new-project)
+# 3. agy-handoff.sh default-allow Consumer OAuth & opt-in AGY_BLOCK_CONSUMER_OAUTH=1 pre-flight guard (BEFORE --background & agy --new-project)
+hreset
+out=$(HOME="$AH_CONS" STUB_JSON_CAPABLE=1 STUB_MODE=json_ok "$HANDOFF" --dir "$HREPO" --new-project off --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
+check "agy-handoff allows Consumer OAuth by default -> exit 0 + PASS" 0 "$rc" "PASS" "$out"
+
 hreset
 HO_CNT="$TMP/ho-cons-cnt"; rm -f "$HO_CNT" "$TMP/vcount"
-out=$(HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$HO_CNT" STUB_MODE=json_ok "$HANDOFF" --dir "$HREPO" --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
-check "agy-handoff blocks Consumer OAuth before agy --new-project -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_CALL_COUNT_FILE="$HO_CNT" STUB_MODE=json_ok "$HANDOFF" --dir "$HREPO" --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
+check "agy-handoff blocks Consumer OAuth under AGY_BLOCK_CONSUMER_OAUTH=1 before agy --new-project -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 if [ -e "$HO_CNT" ] || [ -e "$TMP/vcount" ]; then
-  echo "FAIL: agy-handoff invoked agy or verify despite Consumer OAuth block"; FAIL=$((FAIL+1))
-else echo "ok: agy-handoff makes ZERO agy calls (no --new-project) and ZERO verify calls on block"; PASS=$((PASS+1)); fi
+  echo "FAIL: agy-handoff invoked agy or verify despite AGY_BLOCK_CONSUMER_OAUTH=1"; FAIL=$((FAIL+1))
+else echo "ok: agy-handoff makes ZERO agy calls (no --new-project) and ZERO verify calls on opt-in block"; PASS=$((PASS+1)); fi
 
-out=$(HOME="$AH_CONS" "$HANDOFF" --dir "$HREPO" --print-command "do x" 2>&1); rc=$?
-check "agy-handoff --print-command skips Consumer OAuth block (exit 0)" 0 "$rc" "agy-handoff plan" "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 "$HANDOFF" --dir "$HREPO" --print-command "do x" 2>&1); rc=$?
+check "agy-handoff --print-command skips AGY_BLOCK_CONSUMER_OAUTH=1 block (exit 0)" 0 "$rc" "agy-handoff plan" "$out"
 
-out=$(HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$HO_CNT" "$HANDOFF" --dir "$HREPO" --background --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
-check "agy-handoff --background fails fast with exit 11 on Consumer OAuth" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_CALL_COUNT_FILE="$HO_CNT" "$HANDOFF" --dir "$HREPO" --background --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
+check "agy-handoff --background fails fast with exit 11 under AGY_BLOCK_CONSUMER_OAUTH=1" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 
 hreset
-out=$(HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 STUB_JSON_CAPABLE=1 STUB_MODE=json_ok "$HANDOFF" --dir "$HREPO" --new-project off --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
-check "agy-handoff succeeds when AGY_ALLOW_CONSUMER_OAUTH=1" 0 "$rc" "PASS" "$out"
+out=$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ALLOW_CONSUMER_OAUTH=1 STUB_JSON_CAPABLE=1 STUB_MODE=json_ok "$HANDOFF" --dir "$HREPO" --new-project off --verify "$TMP/vfy.sh" "do x" 2>&1); rc=$?
+check "agy-handoff succeeds when AGY_ALLOW_CONSUMER_OAUTH=1 overrides AGY_BLOCK_CONSUMER_OAUTH=1" 0 "$rc" "PASS" "$out"
 
-# 4. doctor.sh & hooks/check-agy.sh Consumer OAuth / auth-route checks
-DOC_AUTH_OUT="$(HOME="$AH_CONS" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_auth_rc=$?
-check "doctor fails (rc=1) on Consumer OAuth file token" 1 "$doc_auth_rc" "Consumer OAuth detected" "$DOC_AUTH_OUT"
+# 4. doctor.sh & hooks/check-agy.sh default-allow vs opt-in AGY_BLOCK_CONSUMER_OAUTH=1 checks
+DOC_DEF_OUT="$(HOME="$AH_CONS" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_def_rc=$?
+check "doctor passes (rc=0) with ok on Consumer OAuth file token by default" 0 "$doc_def_rc" "✓ auth route: consumer OAuth" "$DOC_DEF_OUT"
+check "doctor default consumer OAuth message mentions AGY_BLOCK_CONSUMER_OAUTH=1 opt-in" 0 "$doc_def_rc" "AGY_BLOCK_CONSUMER_OAUTH=1" "$DOC_DEF_OUT"
 
-DOC_KEYRING_OUT="$(HOME="$AH_ONB_CONS" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_kr_rc=$?
-check "doctor fails (rc=1) on OS-keyring consumer-only onboarding when authenticated" 1 "$doc_kr_rc" "Consumer OAuth detected" "$DOC_KEYRING_OUT"
+DOC_DEF_KR_OUT="$(HOME="$AH_ONB_CONS" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_def_kr_rc=$?
+check "doctor passes (rc=0) with ok on OS-keyring consumer-only onboarding by default" 0 "$doc_def_kr_rc" "✓ auth route: consumer OAuth" "$DOC_DEF_KR_OUT"
 
-# Post-/logout safety: OS-keyring consumer-only onboarding + unauthenticated agy (empty MODELS) -> NO Consumer OAuth bad()
-DOC_LOGOUT_OUT="$(HOME="$AH_ONB_CONS" PATH="$DOC_UNAUTH:$PATH" bash "$ROOT/scripts/doctor.sh" 2>&1 || true)"
+DOC_DEF_AMB_OUT="$(HOME="$AH_ONB_AMB" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_def_amb_rc=$?
+check "doctor passes (rc=0) with ok on ambiguous unknown_oauth by default (no false alarm)" 0 "$doc_def_amb_rc" "✓ auth route: OAuth login" "$DOC_DEF_AMB_OUT"
+if has '⚠ auth route:' "$DOC_DEF_AMB_OUT"; then
+  echo "FAIL: doctor warned on unknown_oauth when AGY_BLOCK_CONSUMER_OAUTH is unset: $DOC_DEF_AMB_OUT"; FAIL=$((FAIL+1))
+else echo "ok: doctor does not warn on unknown_oauth when AGY_BLOCK_CONSUMER_OAUTH is unset"; PASS=$((PASS+1)); fi
+
+DOC_AUTH_OUT="$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_auth_rc=$?
+check "doctor fails (rc=1) on Consumer OAuth file token when AGY_BLOCK_CONSUMER_OAUTH=1" 1 "$doc_auth_rc" "Consumer OAuth detected" "$DOC_AUTH_OUT"
+
+DOC_OV_OUT="$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ALLOW_CONSUMER_OAUTH=1 bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_ov_rc=$?
+check "doctor passes (rc=0) with override warn when AGY_ALLOW_CONSUMER_OAUTH=1 overrides AGY_BLOCK_CONSUMER_OAUTH=1" 0 "$doc_ov_rc" "overridden by AGY_ALLOW_CONSUMER_OAUTH=1" "$DOC_OV_OUT"
+
+DOC_KEYRING_OUT="$(HOME="$AH_ONB_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_kr_rc=$?
+check "doctor fails (rc=1) on OS-keyring consumer-only onboarding when AGY_BLOCK_CONSUMER_OAUTH=1 and authenticated" 1 "$doc_kr_rc" "Consumer OAuth detected" "$DOC_KEYRING_OUT"
+
+# Post-/logout safety: OS-keyring consumer-only onboarding + unauthenticated agy (empty MODELS) -> NO Consumer OAuth bad() even with AGY_BLOCK_CONSUMER_OAUTH=1
+DOC_LOGOUT_OUT="$(HOME="$AH_ONB_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 PATH="$DOC_UNAUTH:$PATH" bash "$ROOT/scripts/doctor.sh" 2>&1 || true)"
 if has 'Consumer OAuth detected' "$DOC_LOGOUT_OUT"; then
   echo "FAIL: doctor emitted Consumer OAuth bad() post-/logout when MODELS is empty: $DOC_LOGOUT_OUT"; FAIL=$((FAIL+1))
 else echo "ok: doctor suppresses Consumer OAuth bad() post-/logout when MODELS is empty"; PASS=$((PASS+1)); fi
 check "doctor emits helpful prior-onboarding info post-/logout" 0 0 "prior Consumer OAuth onboarding history" "$DOC_LOGOUT_OUT"
 
-DOC_AMB_OUT="$(HOME="$AH_ONB_AMB" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_amb_rc=$?
-check "doctor warns (rc=0) on ambiguous unknown_oauth" 0 "$doc_amb_rc" "could not be determined" "$DOC_AMB_OUT"
+DOC_AMB_OUT="$(HOME="$AH_ONB_AMB" AGY_BLOCK_CONSUMER_OAUTH=1 bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_amb_rc=$?
+check "doctor warns (rc=0) on ambiguous unknown_oauth when AGY_BLOCK_CONSUMER_OAUTH=1" 0 "$doc_amb_rc" "could not be determined" "$DOC_AMB_OUT"
 
 DOC_BARE_KEY="$(HOME="$AH_GCP" GEMINI_API_KEY="sk-dummy" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_bk_rc=$?
 check "doctor warns on bare GEMINI_API_KEY without modelProvider=gemini" 0 "$doc_bk_rc" 'does not set "modelProvider": "gemini"' "$DOC_BARE_KEY"
 
-DOC_ADC_ON="$(HOME="$AH_CONS" AGY_ADC_AUTH=on bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_adc_rc=$?
+DOC_ADC_ON="$(HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ADC_AUTH=on bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_adc_rc=$?
 check "doctor passes (rc=0) with ok on AGY_ADC_AUTH=on" 0 "$doc_adc_rc" "Vertex AI Application Default Credentials" "$DOC_ADC_ON"
 
 DOC_ADC_YES="$(HOME="$AH_EMPTY" AGY_ADC_AUTH=yes bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_adcy_rc=$?
@@ -3940,16 +3991,24 @@ check "doctor passes (rc=0) with ok on GCP OAuth file token" 0 "$doc_gcp_rc" "Go
 DOC_GKEY_OK="$(HOME="$AH_GKEY" GEMINI_API_KEY="sk-dummy" bash "$ROOT/scripts/doctor.sh" 2>&1)"; doc_gk_rc=$?
 check "doctor passes (rc=0) with ok on modelProvider=gemini + GEMINI_API_KEY" 0 "$doc_gk_rc" "Gemini API key" "$DOC_GKEY_OK"
 
-# hooks/check-agy.sh: non-blocking stderr warning (exit 0 always)
-ck_err=$( { HOME="$AH_CONS" "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc=$?
-check "check-agy warns on Consumer OAuth while exiting 0" 0 "$ck_rc" "Consumer OAuth detected" "$ck_err"
-ck_err2=$( { HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc2=$?
+# hooks/check-agy.sh: quiet on Consumer OAuth by default; non-blocking stderr warning (exit 0) ONLY when AGY_BLOCK_CONSUMER_OAUTH=1
+ck_def=$( { HOME="$AH_CONS" "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_def_rc=$?
+if [ "$ck_def_rc" -eq 0 ] && [ -z "$ck_def" ]; then
+  echo "ok: check-agy silent on Consumer OAuth by default (exit 0)"; PASS=$((PASS+1))
+else echo "FAIL: check-agy emitted output on Consumer OAuth by default (rc=$ck_def_rc, err=$ck_def)"; FAIL=$((FAIL+1)); fi
+
+ck_err=$( { HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc=$?
+check "check-agy warns on Consumer OAuth when AGY_BLOCK_CONSUMER_OAUTH=1 while exiting 0" 0 "$ck_rc" "Consumer OAuth detected" "$ck_err"
+check "check-agy warning cites AGY_BLOCK_CONSUMER_OAUTH=1" 0 "$ck_rc" "AGY_BLOCK_CONSUMER_OAUTH=1" "$ck_err"
+
+ck_err2=$( { HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ALLOW_CONSUMER_OAUTH=1 "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc2=$?
 if [ "$ck_rc2" -eq 0 ] && ! has 'Consumer OAuth' "$ck_err2"; then
-  echo "ok: check-agy silent when AGY_ALLOW_CONSUMER_OAUTH=1 (exit 0)"; PASS=$((PASS+1))
+  echo "ok: check-agy silent when AGY_ALLOW_CONSUMER_OAUTH=1 overrides AGY_BLOCK_CONSUMER_OAUTH=1 (exit 0)"; PASS=$((PASS+1))
 else echo "FAIL: check-agy warned despite AGY_ALLOW_CONSUMER_OAUTH=1 (rc=$ck_rc2, err=$ck_err2)"; FAIL=$((FAIL+1)); fi
-ck_err3=$( { HOME="$AH_CONS" AGY_ADC_AUTH=true "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc3=$?
+
+ck_err3=$( { HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ADC_AUTH=true "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc3=$?
 if [ "$ck_rc3" -eq 0 ] && ! has 'Consumer OAuth' "$ck_err3"; then
-  echo "ok: check-agy silent on compliant AGY_ADC_AUTH=true (exit 0)"; PASS=$((PASS+1))
+  echo "ok: check-agy silent on compliant AGY_ADC_AUTH=true under AGY_BLOCK_CONSUMER_OAUTH=1 (exit 0)"; PASS=$((PASS+1))
 else echo "FAIL: check-agy warned under AGY_ADC_AUTH=true (rc=$ck_rc3, err=$ck_err3)"; FAIL=$((FAIL+1)); fi
 
 # 5. tier_cache_key() parity + gateway env isolation
@@ -4012,15 +4071,18 @@ exit 127
 STUB
 chmod +x "$PY_ONLY_BIN/python3"
 
-rm -f "$CONS_CNT"
-out=$(PATH="$PY_ONLY_BIN" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "python-only PATH (with broken python3 stub): blocks Consumer OAuth -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
-if [ -e "$CONS_CNT" ]; then
-  echo "FAIL: python-only PATH invoked agy despite Consumer OAuth block"; FAIL=$((FAIL+1))
-else echo "ok: python-only PATH makes ZERO agy calls on Consumer OAuth block"; PASS=$((PASS+1)); fi
+out=$(PATH="$PY_ONLY_BIN" HOME="$AH_CONS" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "python-only PATH (default): allows Consumer OAuth -> exit 0" 0 "$rc" "STUB_OK" "$out"
 
-out=$(PATH="$PY_ONLY_BIN" HOME="$AH_GCP" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "python-only PATH: allows GCP file token -> exit 0" 0 "$rc" "STUB_OK" "$out"
+rm -f "$CONS_CNT"
+out=$(PATH="$PY_ONLY_BIN" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "python-only PATH (with broken python3 stub): blocks Consumer OAuth under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+if [ -e "$CONS_CNT" ]; then
+  echo "FAIL: python-only PATH invoked agy despite AGY_BLOCK_CONSUMER_OAUTH=1"; FAIL=$((FAIL+1))
+else echo "ok: python-only PATH makes ZERO agy calls on AGY_BLOCK_CONSUMER_OAUTH=1 block"; PASS=$((PASS+1)); fi
+
+out=$(PATH="$PY_ONLY_BIN" HOME="$AH_GCP" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "python-only PATH: allows GCP file token under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 0" 0 "$rc" "STUB_OK" "$out"
 
 PY_LAUNCHER_BIN="$TMP/py-launcher-bin"; mkdir -p "$PY_LAUNCHER_BIN"
 cp -RP "$NOPY_BIN"/* "$PY_LAUNCHER_BIN/"
@@ -4040,7 +4102,9 @@ chmod +x "$PY_LAUNCHER_BIN/py"
 r="$(PATH="$PY_LAUNCHER_BIN" detect_route "$AH_CONS")"
 check "py -3 launcher PATH (skipping python2): detects consumer/high" 0 0 "$(printf 'consumer\thigh\toauth_token_file')" "$r"
 out=$(PATH="$PY_LAUNCHER_BIN" HOME="$AH_CONS" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "py -3 launcher PATH: blocks Consumer OAuth -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+check "py -3 launcher PATH (default): allows Consumer OAuth -> exit 0" 0 "$rc" "STUB_OK" "$out"
+out=$(PATH="$PY_LAUNCHER_BIN" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "py -3 launcher PATH: blocks Consumer OAuth under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 
 # 2. Pure-POSIX zero-Python fallback matrix (`agy_detect_auth_route` + `agy-delegate`)
 r="$(PATH="$NOPY_BIN" detect_route "$AH_EMPTY")"
@@ -4197,50 +4261,53 @@ r="$(PATH="$NOPY_BIN" detect_route "$AH_ONB_LOG")"
 check "no-python fallback: mixed onboarding + cli.log latest consumer -> consumer/high" 0 0 "$(printf 'consumer\thigh\tcli.log')" "$r"
 
 # Full agy-delegate end-to-end under zero-Python PATH
+out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH (default): agy-delegate allows Consumer OAuth -> exit 0" 0 "$rc" "STUB_OK" "$out"
+
 rm -f "$CONS_CNT"
-out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "no-python PATH: agy-delegate blocks Consumer OAuth -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_CALL_COUNT_FILE="$CONS_CNT" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate blocks Consumer OAuth under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 if [ -e "$CONS_CNT" ]; then
-  echo "FAIL: no-python agy-delegate invoked agy despite Consumer OAuth block"; FAIL=$((FAIL+1))
-else echo "ok: no-python agy-delegate makes ZERO agy calls when Consumer OAuth is blocked"; PASS=$((PASS+1)); fi
+  echo "FAIL: no-python agy-delegate invoked agy despite AGY_BLOCK_CONSUMER_OAUTH=1"; FAIL=$((FAIL+1))
+else echo "ok: no-python agy-delegate makes ZERO agy calls when AGY_BLOCK_CONSUMER_OAUTH=1 blocks"; PASS=$((PASS+1)); fi
 
-out=$(PATH="$NOPY_BIN" HOME="$AH_GCP" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "no-python PATH: agy-delegate allows GCP file token -> exit 0" 0 "$rc" "STUB_OK" "$out"
-out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "no-python PATH: agy-delegate allows AGY_ADC_AUTH=true -> exit 0" 0 "$rc" "STUB_OK" "$out"
-out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$DELEGATE" --settings '{"modelProvider":"gemini"}' "hi" 2>&1); rc=$?
-check "no-python PATH: agy-delegate allows --settings modelProvider=gemini -> exit 0" 0 "$rc" "STUB_OK" "$out"
-out=$(PATH="$NOPY_BIN" HOME="$AH_GKEY" STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
-check "no-python PATH: agy-delegate allows settings.json modelProvider=gemini -> exit 0" 0 "$rc" "STUB_OK" "$out"
+out=$(PATH="$NOPY_BIN" HOME="$AH_GCP" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate allows GCP file token under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 0" 0 "$rc" "STUB_OK" "$out"
+out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ADC_AUTH=true STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate allows AGY_ADC_AUTH=true under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 0" 0 "$rc" "STUB_OK" "$out"
+out=$(PATH="$NOPY_BIN" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$DELEGATE" --settings '{"modelProvider":"gemini"}' "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate allows --settings modelProvider=gemini under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 0" 0 "$rc" "STUB_OK" "$out"
+out=$(PATH="$NOPY_BIN" HOME="$AH_GKEY" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$DELEGATE" "hi" 2>&1); rc=$?
+check "no-python PATH: agy-delegate allows settings.json modelProvider=gemini under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 0" 0 "$rc" "STUB_OK" "$out"
 
-# 3. Synchronous pre-flight Consumer OAuth guard in scripts/agy-job.sh start
+# 3. Synchronous pre-flight Consumer OAuth guard in scripts/agy-job.sh start (default-allow + opt-in AGY_BLOCK_CONSUMER_OAUTH=1)
 JOB_OAUTH_REG="$TMP/job-oauth-reg"; mkdir -p "$JOB_OAUTH_REG"
 JOB_CONS_CNT="$TMP/job-cons-cnt"; rm -f "$JOB_CONS_CNT"
-out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_CALL_COUNT_FILE="$JOB_CONS_CNT" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
-check "agy-job start blocks Consumer OAuth synchronously -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_CALL_COUNT_FILE="$JOB_CONS_CNT" STUB_MODE=text "$JOB" start --tier flash "demo task" 2>&1); rc=$?
+check "agy-job start blocks Consumer OAuth synchronously under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 11 + CONSUMER_OAUTH_BLOCKED" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 check "agy-job start block message includes remediation" 11 "$rc" "gemini-api-cli" "$out"
 job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
 check "agy-job start creates ZERO job directories when blocked" 0 0 "0" "$job_dir_cnt"
 # Secondary invariant paired with the synchronous zero-job-dir check above: confirm agy was not invoked
 if [ -e "$JOB_CONS_CNT" ]; then
-  echo "FAIL: agy-job start invoked agy despite Consumer OAuth block (calls=$(cat "$JOB_CONS_CNT"))"; FAIL=$((FAIL+1))
+  echo "FAIL: agy-job start invoked agy despite AGY_BLOCK_CONSUMER_OAUTH=1 (calls=$(cat "$JOB_CONS_CNT"))"; FAIL=$((FAIL+1))
 else echo "ok: agy-job start makes ZERO agy calls when blocked"; PASS=$((PASS+1)); fi
 
-# Positional prompt or option-value tricks must NOT bypass agy-job start guard
-out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start "mention --print-command in prompt" 2>&1); rc=$?
-check "agy-job start: '--print-command' inside positional prompt does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
-out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start -- --settings '{"modelProvider":"gemini"}' 2>&1); rc=$?
-check "agy-job start: '--settings' after '--' does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
-out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start --tier --print-command "hi" 2>&1); rc=$?
-check "agy-job start: '--print-command' as value of --tier does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
-out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start -m --print-command "hi" 2>&1); rc=$?
-check "agy-job start: '--print-command' as value of -m does NOT bypass guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+# Positional prompt or option-value tricks must NOT bypass agy-job start opt-in guard
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start "mention --print-command in prompt" 2>&1); rc=$?
+check "agy-job start: '--print-command' inside positional prompt does NOT bypass opt-in guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start -- --settings '{"modelProvider":"gemini"}' 2>&1); rc=$?
+check "agy-job start: '--settings' after '--' does NOT bypass opt-in guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start --tier --print-command "hi" 2>&1); rc=$?
+check "agy-job start: '--print-command' as value of --tier does NOT bypass opt-in guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+out=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start -m --print-command "hi" 2>&1); rc=$?
+check "agy-job start: '--print-command' as value of -m does NOT bypass opt-in guard -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
 check "agy-job start: still ZERO job dirs after bypass attempts" 0 0 "0" "$job_dir_cnt"
 
-# Zero-Python PATH + agy-job start still blocks synchronously with 0 job dirs
-out=$(PATH="$NOPY_BIN" ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start --tier flash "no-py task" 2>&1); rc=$?
-check "agy-job start under zero-Python PATH blocks Consumer OAuth synchronously -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
+# Zero-Python PATH + agy-job start still blocks synchronously with 0 job dirs when AGY_BLOCK_CONSUMER_OAUTH=1
+out=$(PATH="$NOPY_BIN" ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start --tier flash "no-py task" 2>&1); rc=$?
+check "agy-job start under zero-Python PATH blocks Consumer OAuth synchronously under AGY_BLOCK_CONSUMER_OAUTH=1 -> exit 11" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$out"
 job_dir_cnt="$(find "$JOB_OAUTH_REG" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d '[:space:]')"
 check "agy-job start under zero-Python PATH creates ZERO job dirs" 0 0 "0" "$job_dir_cnt"
 
@@ -4360,32 +4427,56 @@ PY
 )"
 check "agy-job start and validate-delegate-bash.sh option tables stay in lockstep with agy-delegate.sh" 0 "$?" "PARITY_OK" "$opt_parity"
 
-# CLAUDE_PLUGIN_OPTION_USAGE_LOG captures CONSUMER_OAUTH_BLOCKED from both agy-job start and agy-handoff
+# CLAUDE_PLUGIN_OPTION_USAGE_LOG captures CONSUMER_OAUTH_BLOCKED from agy-delegate, agy-job start, and agy-handoff under AGY_BLOCK_CONSUMER_OAUTH=1
+DEL_ULOG="$TMP/del-opt-usage.log"; rm -f "$DEL_ULOG"
+HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 CLAUDE_PLUGIN_OPTION_USAGE_LOG="$DEL_ULOG" "$DELEGATE" "blocked" >/dev/null 2>&1; rc=$?
+check "agy-delegate writes CONSUMER_OAUTH_BLOCKED to CLAUDE_PLUGIN_OPTION_USAGE_LOG via shared helper" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$(cat "$DEL_ULOG" 2>/dev/null)"
 JOB_ULOG="$TMP/job-opt-usage.log"; rm -f "$JOB_ULOG"
-ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" CLAUDE_PLUGIN_OPTION_USAGE_LOG="$JOB_ULOG" "$JOB" start "blocked" >/dev/null 2>&1; rc=$?
+ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 CLAUDE_PLUGIN_OPTION_USAGE_LOG="$JOB_ULOG" "$JOB" start "blocked" >/dev/null 2>&1; rc=$?
 check "agy-job start writes CONSUMER_OAUTH_BLOCKED to CLAUDE_PLUGIN_OPTION_USAGE_LOG" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$(cat "$JOB_ULOG" 2>/dev/null)"
 HO_ULOG="$TMP/ho-opt-usage.log"; rm -f "$HO_ULOG"
-HOME="$AH_CONS" CLAUDE_PLUGIN_OPTION_USAGE_LOG="$HO_ULOG" "$HANDOFF" --dir "$HREPO" --verify "$TMP/vfy.sh" "do x" >/dev/null 2>&1; rc=$?
+HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 CLAUDE_PLUGIN_OPTION_USAGE_LOG="$HO_ULOG" "$HANDOFF" --dir "$HREPO" --verify "$TMP/vfy.sh" "do x" >/dev/null 2>&1; rc=$?
 check "agy-handoff writes CONSUMER_OAUTH_BLOCKED to CLAUDE_PLUGIN_OPTION_USAGE_LOG" 11 "$rc" '"status":"CONSUMER_OAUTH_BLOCKED"' "$(cat "$HO_ULOG" 2>/dev/null)"
 
-jid1=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_ALLOW_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start --tier flash "allow override" 2>/dev/null); rc=$?
-check_job_id "agy-job start succeeds under AGY_ALLOW_CONSUMER_OAUTH=1 (valid job ID + dir)" "$rc" "$jid1" "$JOB_OAUTH_REG"
+# Shared helper deduplication check: agy-delegate.sh calls agy_guard_consumer_oauth directly
+if grep -q 'agy_guard_consumer_oauth "agy-delegate"' "$DELEGATE"; then
+  echo "ok: agy-delegate.sh delegates pre-flight guard to shared agy_guard_consumer_oauth()"; PASS=$((PASS+1))
+else echo "FAIL: agy-delegate.sh does not call shared agy_guard_consumer_oauth()"; FAIL=$((FAIL+1)); fi
+
+# agy-job rc_label 11 reflects opt-in policy rather than default ToS ban
+job_rc11_lbl="$(bash -c 'eval "$(sed -n "/^rc_label()/,/^}/p" "'"$JOB"'")"; rc_label 11')"
+check "agy-job rc_label 11 cites AGY_BLOCK_CONSUMER_OAUTH=1 policy" 0 0 "AGY_BLOCK_CONSUMER_OAUTH=1" "$job_rc11_lbl"
+if has 'blocked under ToS' "$job_rc11_lbl"; then
+  echo "FAIL: agy-job rc_label 11 still says Consumer OAuth is blocked under ToS: $job_rc11_lbl"; FAIL=$((FAIL+1))
+else echo "ok: agy-job rc_label 11 no longer claims Consumer OAuth is banned by default"; PASS=$((PASS+1)); fi
+
+# Default (AGY_BLOCK_CONSUMER_OAUTH unset): agy-job start allows Consumer OAuth cleanly with zero stderr warning
+job_def_err="$TMP/job-def-err"; rm -f "$job_def_err"
+jid0=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_MODE=text "$JOB" start --tier flash "default allow consumer" 2>"$job_def_err"); rc=$?
+check_job_id "agy-job start allows Consumer OAuth by default (valid job ID + dir)" "$rc" "$jid0" "$JOB_OAUTH_REG"
+check_job_done "agy-job start (default Consumer OAuth) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid0" "STUB_OK"
+if [ -s "$job_def_err" ]; then
+  echo "FAIL: agy-job start emitted unexpected stderr on Consumer OAuth by default: $(cat "$job_def_err")"; FAIL=$((FAIL+1))
+else echo "ok: agy-job start is quiet on stderr for Consumer OAuth by default"; PASS=$((PASS+1)); fi
+
+jid1=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ALLOW_CONSUMER_OAUTH=1 STUB_MODE=text "$JOB" start --tier flash "allow override" 2>/dev/null); rc=$?
+check_job_id "agy-job start succeeds under AGY_BLOCK_CONSUMER_OAUTH=1 + AGY_ALLOW_CONSUMER_OAUTH=1 (valid job ID + dir)" "$rc" "$jid1" "$JOB_OAUTH_REG"
 check_job_done "agy-job start (AGY_ALLOW_CONSUMER_OAUTH=1) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid1" "STUB_OK"
 
-jid2=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_ADC_AUTH=true STUB_MODE=text "$JOB" start --tier flash "allow adc" 2>/dev/null); rc=$?
-check_job_id "agy-job start succeeds under AGY_ADC_AUTH=true (valid job ID + dir)" "$rc" "$jid2" "$JOB_OAUTH_REG"
+jid2=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ADC_AUTH=true STUB_MODE=text "$JOB" start --tier flash "allow adc" 2>/dev/null); rc=$?
+check_job_id "agy-job start succeeds under AGY_BLOCK_CONSUMER_OAUTH=1 + AGY_ADC_AUTH=true (valid job ID + dir)" "$rc" "$jid2" "$JOB_OAUTH_REG"
 check_job_done "agy-job start (AGY_ADC_AUTH=true) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid2" "STUB_OK"
 
-jid3=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings '{"modelProvider":"gemini"}' "allow settings space" 2>/dev/null); rc=$?
-check_job_id "agy-job start succeeds with --settings <json> modelProvider=gemini (valid job ID + dir)" "$rc" "$jid3" "$JOB_OAUTH_REG"
+jid3=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings '{"modelProvider":"gemini"}' "allow settings space" 2>/dev/null); rc=$?
+check_job_id "agy-job start succeeds with --settings <json> modelProvider=gemini under AGY_BLOCK_CONSUMER_OAUTH=1" "$rc" "$jid3" "$JOB_OAUTH_REG"
 check_job_done "agy-job start (--settings space) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid3" "STUB_OK"
 
-jid4=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings='{"modelProvider":"gemini"}' "allow settings eq" 2>/dev/null); rc=$?
-check_job_id "agy-job start succeeds with --settings=<json> modelProvider=gemini (valid job ID + dir)" "$rc" "$jid4" "$JOB_OAUTH_REG"
+jid4=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 STUB_SETTINGS_CAPABLE=1 STUB_MODE=text "$JOB" start --settings='{"modelProvider":"gemini"}' "allow settings eq" 2>/dev/null); rc=$?
+check_job_id "agy-job start succeeds with --settings=<json> modelProvider=gemini under AGY_BLOCK_CONSUMER_OAUTH=1" "$rc" "$jid4" "$JOB_OAUTH_REG"
 check_job_done "agy-job start (--settings=) completes with exact rc=0 and STUB_OK" "$JOB_OAUTH_REG/$jid4" "STUB_OK"
 
-jid5=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" "$JOB" start --print-command "dry run" 2>/dev/null); rc=$?
-check_job_id "agy-job start --print-command skips Consumer OAuth guard (valid job ID + dir)" "$rc" "$jid5" "$JOB_OAUTH_REG"
+jid5=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 "$JOB" start --print-command "dry run" 2>/dev/null); rc=$?
+check_job_id "agy-job start --print-command skips AGY_BLOCK_CONSUMER_OAUTH=1 guard (valid job ID + dir)" "$rc" "$jid5" "$JOB_OAUTH_REG"
 check_job_done "agy-job start --print-command completes with exact rc=0 and prints agy command" "$JOB_OAUTH_REG/$jid5" "agy --model"
 
 echo ""
