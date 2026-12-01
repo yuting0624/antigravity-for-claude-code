@@ -814,8 +814,8 @@ PY
 agy_print_consumer_oauth_block() {
   local caller="${1:-agy-delegate}" src="${2:-oauth}"
   cat >&2 <<EOF
-${caller}: blocked — Consumer OAuth detected (${src}) while AGY_BLOCK_CONSUMER_OAUTH is active.
-${caller}: AGY_BLOCK_CONSUMER_OAUTH=1 enforces a Google Cloud / Gemini API key / Enterprise
+${caller}: blocked — Consumer OAuth detected (${src}) while AGY_BLOCK_CONSUMER_OAUTH=${AGY_BLOCK_CONSUMER_OAUTH:-1} is active.
+${caller}: AGY_BLOCK_CONSUMER_OAUTH (1|true|on) enforces a Google Cloud / Gemini API key / Enterprise
 ${caller}: Gateway policy and rejects consumer logins (Free, Google AI Pro/Ultra, or Google
 ${caller}: Workspace signed in via "1. Google OAuth").
 ${caller}:
@@ -864,7 +864,7 @@ EOF
     local safe_src="" safe_model="" sig_line="" ulog=""
     safe_src="$(printf '%s' "$auth_src" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-80)"
     safe_model="$(printf '%s' "$model" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-120)"
-    sig_line="$(printf 'AGY_SIGNAL {"status":"CONSUMER_OAUTH_BLOCKED","reason":"Consumer OAuth detected (%s) while AGY_BLOCK_CONSUMER_OAUTH=1 is active — switch to Google Cloud / Vertex ADC / Gemini API key or unset AGY_BLOCK_CONSUMER_OAUTH","model":"%s","retry":""}' "$safe_src" "$safe_model")"
+    sig_line="$(printf 'AGY_SIGNAL {"status":"CONSUMER_OAUTH_BLOCKED","reason":"Consumer OAuth detected (%s) while AGY_BLOCK_CONSUMER_OAUTH is active — switch to Google Cloud / Vertex ADC / Gemini API key or unset AGY_BLOCK_CONSUMER_OAUTH","model":"%s","retry":""}' "$safe_src" "$safe_model")"
     printf '%s\n' "$sig_line" >&2
     ulog="${AGY_USAGE_LOG:-${CLAUDE_PLUGIN_OPTION_USAGE_LOG:-}}"
     if [ -n "$ulog" ]; then

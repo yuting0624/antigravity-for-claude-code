@@ -612,8 +612,8 @@ case "$AUTH_ROUTE" in
             warn "auth route: Consumer OAuth detected ($AUTH_SRC) — AGY_BLOCK_CONSUMER_OAUTH policy overridden by AGY_ALLOW_CONSUMER_OAUTH=${AGY_ALLOW_CONSUMER_OAUTH}"
             info "unmodified agy -p is permitted under updated Antigravity Terms; unset AGY_BLOCK_CONSUMER_OAUTH if the policy is not needed, or switch to '2. Use a Google Cloud project' / AGY_ADC_AUTH=true"
           else
-            bad "auth route: Consumer OAuth detected ($AUTH_SRC) — blocked by AGY_BLOCK_CONSUMER_OAUTH=1 policy"
-            info "AGY_BLOCK_CONSUMER_OAUTH=1 requires Google Cloud, Vertex AI ADC, Gemini API key, or Enterprise Gateway authentication"
+            bad "auth route: Consumer OAuth detected ($AUTH_SRC) — blocked by AGY_BLOCK_CONSUMER_OAUTH=${AGY_BLOCK_CONSUMER_OAUTH} policy"
+            info "AGY_BLOCK_CONSUMER_OAUTH (1|true|on) requires Google Cloud, Vertex AI ADC, Gemini API key, or Enterprise Gateway authentication"
             info "fix: switch to '2. Use a Google Cloud project' (PayGo / Gemini Enterprise), export AGY_ADC_AUTH=true, set {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY, or unset AGY_BLOCK_CONSUMER_OAUTH"
           fi
         else
@@ -626,7 +626,7 @@ case "$AUTH_ROUTE" in
     fi ;;
   unknown_oauth)
     if agy_env_truthy "${AGY_BLOCK_CONSUMER_OAUTH:-}" && ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
-      warn "auth route: OAuth login detected ($AUTH_SRC), but consumer vs. Google Cloud auth method could not be determined while AGY_BLOCK_CONSUMER_OAUTH=1 is active"
+      warn "auth route: OAuth login detected ($AUTH_SRC), but consumer vs. Google Cloud auth method could not be determined while AGY_BLOCK_CONSUMER_OAUTH=${AGY_BLOCK_CONSUMER_OAUTH} is active"
       info "delegations will not block on ambiguous state; verify you signed in via '2. Use a Google Cloud project' (PayGo / Gemini Enterprise), AGY_ADC_AUTH=true, or {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY"
     else
       ok "auth route: OAuth login ($AUTH_SRC; mixed consumer/Google Cloud onboarding history)"

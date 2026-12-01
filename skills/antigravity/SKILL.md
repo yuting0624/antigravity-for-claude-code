@@ -22,16 +22,18 @@ the model — routing, shared rules, verification gates — not raw generation.
 
 ## Authentication & Terms guidance
 
-Per the **2026-12-01** [Antigravity Additional Terms §6](https://antigravity.google/terms) and
-[Antigravity FAQ](https://antigravity.google/docs/faq), running the **unmodified `agy` CLI
-in headless mode (`agy -p`) as a tool or subagent from another harness** (such as Claude
-Code) is **explicitly permitted** — including on personal Google AI Pro / Ultra plans.
+Per [Antigravity Additional Terms §6](https://antigravity.google/terms) and the
+[Antigravity FAQ](https://antigravity.google/docs/faq) (retrieved `2026-12-01`), *"running
+the unmodified Antigravity harness through its supported interfaces—such as wrapping it with
+a third-party UI (e.g., via agent client protocol), calling it as a tool or subagent from
+another harness, using the Antigravity CLI in headless mode, or configuring it through
+supported customization and extension mechanisms...—is permitted."*
 Still prohibited: (a) using Antigravity entitlements/OAuth tokens directly inside third-party
 software outside the official Antigravity runtime, (b) modifying/bypassing the runtime or
 repurposing `agy` as a raw model proxy for an external agent loop or inference backend, and
-(c) sharing, pooling, or reselling individual entitlements across multiple users. Violations
-may suspend Antigravity access with an appeal path for re-enablement and have **no impact on
-the broader Google account**.
+(c) sharing, pooling, or reselling individual entitlements across multiple users. Per the
+same Terms/FAQ, *"Violations may result in suspension of your Antigravity access with an
+appeal path for re-enablement. This will have no impact on your broader Google account."*
 
 - **Supported auth routes:** **Consumer OAuth** (works out of the box in `v0.32.2+` for personal plans; note Google Workspace accounts signed in via `1. Google OAuth` receive starter quota without Gemini 4 and should switch to `2. Use a Google Cloud project` or `AGY_ADC_AUTH=true`), **Google Cloud project OAuth** (`agy` → `/logout` → **`2. Use a Google Cloud project`**, Pay As You Go or Gemini Enterprise), **Vertex AI ADC** (`export AGY_ADC_AUTH=true GOOGLE_CLOUD_PROJECT=<id> GOOGLE_CLOUD_LOCATION=global` — accepted values `true|1|on`, not `yes`), **Gemini API key** (`{"modelProvider": "gemini"}` in `~/.gemini/antigravity-cli/settings.json` **plus** `export GEMINI_API_KEY=...`; per [install docs](https://antigravity.google/docs/install), `GEMINI_API_KEY` alone has no effect), or an **Enterprise LLM Gateway** (`admin_settings.json`).
 - **Optional enterprise policy guard (`AGY_BLOCK_CONSUMER_OAUTH=1`, `v0.32.2+`):** Consumer OAuth is allowed by default. When a team or organization sets `AGY_BLOCK_CONSUMER_OAUTH=1|true|on`, `agy-delegate`, `agy-handoff`, and `agy-job start` inspect auth metadata without reading OS Keychain secrets (probing `python3` / `python` / `py -3` with a pure-POSIX shell/`awk` fallback when Python is unavailable — stub-tested on Linux and macOS CI; not live-tested on native Windows) and exit `11` synchronously (`AGY_SIGNAL CONSUMER_OAUTH_BLOCKED`, creating no background job) before invoking `agy` when Consumer OAuth is detected with high confidence; runtime HTTP 403 Terms of Service errors also classify as non-retryable `exit 11` (`TOS_BLOCKED`).

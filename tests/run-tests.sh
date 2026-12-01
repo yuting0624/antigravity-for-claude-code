@@ -4000,6 +4000,8 @@ else echo "FAIL: check-agy emitted output on Consumer OAuth by default (rc=$ck_d
 ck_err=$( { HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc=$?
 check "check-agy warns on Consumer OAuth when AGY_BLOCK_CONSUMER_OAUTH=1 while exiting 0" 0 "$ck_rc" "Consumer OAuth detected" "$ck_err"
 check "check-agy warning cites AGY_BLOCK_CONSUMER_OAUTH=1" 0 "$ck_rc" "AGY_BLOCK_CONSUMER_OAUTH=1" "$ck_err"
+ck_err_true=$( { HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=true "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_true_rc=$?
+check "check-agy warning prints actual AGY_BLOCK_CONSUMER_OAUTH=true value" 0 "$ck_true_rc" "AGY_BLOCK_CONSUMER_OAUTH=true" "$ck_err_true"
 
 ck_err2=$( { HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 AGY_ALLOW_CONSUMER_OAUTH=1 "$HOOKS/check-agy.sh" >/dev/null; } 2>&1 ); ck_rc2=$?
 if [ "$ck_rc2" -eq 0 ] && ! has 'Consumer OAuth' "$ck_err2"; then

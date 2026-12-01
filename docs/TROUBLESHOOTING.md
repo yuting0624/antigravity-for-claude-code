@@ -9,25 +9,29 @@ the plugin version, agy version/auth route, and platform warnings.
 ## exit 11: Policy block (`CONSUMER_OAUTH_BLOCKED`) or Terms of Service 403 (`TOS_BLOCKED`)
 
 **Cause:**
-- **`CONSUMER_OAUTH_BLOCKED` (opt-in policy `AGY_BLOCK_CONSUMER_OAUTH=1`):** Per the
-  **2026-12-01** update to [Antigravity Additional Terms §6](https://antigravity.google/terms)
-  and the [Antigravity FAQ](https://antigravity.google/docs/faq), running the unmodified
-  `agy` CLI in headless mode (`agy -p`) as a tool or subagent from Claude Code is
-  **explicitly permitted** — so since **`v0.32.2`**, Consumer OAuth is **allowed by
-  default**. You only hit `CONSUMER_OAUTH_BLOCKED` when `AGY_BLOCK_CONSUMER_OAUTH=1`
-  (or `true`/`on`) is set in your environment to enforce a corporate Google Cloud /
-  Gemini API key / Enterprise Gateway policy: `agy-delegate`, `agy-handoff`, and
-  `agy-job start` inspect auth metadata without reading OS Keychain secrets (probing
-  `python3` / `python` / `py -3` with a pure-POSIX shell fallback) and fail closed
-  synchronously with **`exit 11`** (`AGY_SIGNAL CONSUMER_OAUTH_BLOCKED`, creating no
-  background job) when high-confidence Consumer OAuth is detected.
+- **`CONSUMER_OAUTH_BLOCKED` (opt-in policy `AGY_BLOCK_CONSUMER_OAUTH=1`):** Per
+  [Antigravity Additional Terms §6](https://antigravity.google/terms) and the
+  [Antigravity FAQ](https://antigravity.google/docs/faq) (retrieved `2026-12-01`),
+  *"running the unmodified Antigravity harness through its supported interfaces—such as
+  wrapping it with a third-party UI (e.g., via agent client protocol), calling it as a
+  tool or subagent from another harness, using the Antigravity CLI in headless mode, or
+  configuring it through supported customization and extension mechanisms...—is
+  permitted."* Since **`v0.32.2`** (**behavior change from `v0.32.0–v0.32.1`**), Consumer
+  OAuth is **allowed by default**. You only hit `CONSUMER_OAUTH_BLOCKED` when
+  `AGY_BLOCK_CONSUMER_OAUTH=1` (or `true`/`on`) is set in your environment to enforce a
+  corporate Google Cloud / Gemini API key / Enterprise Gateway policy: `agy-delegate`,
+  `agy-handoff`, and `agy-job start` inspect auth metadata without reading OS Keychain
+  secrets (probing `python3` / `python` / `py -3` with a pure-POSIX shell fallback) and
+  fail closed synchronously with **`exit 11`** (`AGY_SIGNAL CONSUMER_OAUTH_BLOCKED`,
+  creating no background job) when high-confidence Consumer OAuth is detected.
 - **`TOS_BLOCKED` (runtime HTTP 403 `"violation of Terms of Service"`):** Still classified
-  as non-retryable **`exit 11`**. Under the updated Terms & FAQ, extracting/reusing
+  as non-retryable **`exit 11`**. Per the Terms & FAQ as of `2026-12-01`, extracting/reusing
   Antigravity OAuth tokens directly inside third-party software outside the official `agy`
   runtime, modifying/bypassing the runtime or repurposing `agy` as a raw model proxy for
   an external agent loop or inference backend, and sharing/pooling/reselling entitlements
-  remain prohibited. Suspensions apply **only to Antigravity access** with an appeal path
-  for re-enablement and have **no impact on your broader Google account**.
+  remain prohibited; *"Violations may result in suspension of your Antigravity access with
+  an appeal path for re-enablement. This will have no impact on your broader Google
+  account."*
 
 **Fix:**
 - **If `AGY_BLOCK_CONSUMER_OAUTH=1` is set by mistake** and personal Consumer OAuth is

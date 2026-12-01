@@ -31,7 +31,7 @@ if [ -r "$AUTH_LIB" ]; then
 $AUTH_LINE
 EOF
     if [ "$AUTH_ROUTE" = "consumer" ] && [ "$AUTH_CONF" = "high" ]; then
-      echo "[antigravity] WARNING: Consumer OAuth detected ($AUTH_SRC) while AGY_BLOCK_CONSUMER_OAUTH=1 is active — delegations will be blocked (exit 11)." >&2
+      echo "[antigravity] WARNING: Consumer OAuth detected ($AUTH_SRC) while AGY_BLOCK_CONSUMER_OAUTH=${AGY_BLOCK_CONSUMER_OAUTH} is active — delegations will be blocked (exit 11)." >&2
       echo "[antigravity]   Switch to: '2. Use a Google Cloud project' (PayGo/Gemini Enterprise), AGY_ADC_AUTH=true, {\"modelProvider\":\"gemini\"} + GEMINI_API_KEY, or unset AGY_BLOCK_CONSUMER_OAUTH" >&2
     fi
   fi
