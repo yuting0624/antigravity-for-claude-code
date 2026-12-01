@@ -65,7 +65,7 @@
 #   -h, --help                       Show this help
 #
 # Exit codes: 0 ok | 1 usage | 2 agy failed | 3 empty | 10 quota / prepaid balance
-#             | 11 auth / Consumer OAuth blocked (ToS §6) / runtime ToS 403 | 12 timeout
+#             | 11 auth / policy blocked (AGY_BLOCK_CONSUMER_OAUTH=1) / runtime ToS 403 | 12 timeout
 #             |    (agy's own, the wall-clock guard, or — agy 1.1.28+ — a --print-timeout that
 #             |    expired mid-turn or while waiting on background tasks: agy 1.1.28–1.4.x returns
 #             |    the PARTIAL reply with rc 0, and agy 1.5.0+ exits 3 with finished_reason /
@@ -849,20 +849,14 @@ if [ -n "$EFFORT" ]; then
   fi
 fi
 
-# Pre-flight Consumer OAuth ToS §6 guard (skipped on --print-command dry runs).
-# Fail-closed ONLY on high-confidence Consumer OAuth (`consumer` + `high`); ambiguous
-# (`unknown_oauth`) and fresh (`unknown`) states pass through without false positives.
-if [ "$PRINT_CMD" -ne 1 ] && ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
-  AUTH_LINE="$(agy_detect_auth_route "$CUSTOM_SETTINGS" || true)"
-  AUTH_ROUTE=""; AUTH_CONF=""; AUTH_SRC=""
-  IFS=$'\t' read -r AUTH_ROUTE AUTH_CONF AUTH_SRC <<EOF
-$AUTH_LINE
-EOF
-  if [ "$AUTH_ROUTE" = "consumer" ] && [ "$AUTH_CONF" = "high" ]; then
-    agy_print_consumer_oauth_block "agy-delegate" "$AUTH_SRC"
-    signal CONSUMER_OAUTH_BLOCKED "Consumer OAuth detected (${AUTH_SRC}) — switch to GCP / Vertex ADC / Gemini API key (Antigravity ToS §6)"
-    exit 11
-  fi
+# Optional pre-flight Consumer OAuth policy guard (skipped on --print-command dry runs).
+# Default-allow since v0.32.2 (unmodified `agy -p` as a tool/subagent is permitted under
+# the 2026-12-01 Antigravity Terms & FAQ). When AGY_BLOCK_CONSUMER_OAUTH=1|true|on is set
+# (and AGY_ALLOW_CONSUMER_OAUTH is not truthy), fails closed ONLY on high-confidence
+# Consumer OAuth (`consumer` + `high`); ambiguous (`unknown_oauth`) and fresh (`unknown`)
+# states pass through without false positives.
+if [ "$PRINT_CMD" -ne 1 ]; then
+  agy_guard_consumer_oauth "agy-delegate" "$CUSTOM_SETTINGS" "$MODEL" || exit $?
 fi
 
 # WSL gotcha: agy reads --add-dir over the /mnt/* Windows mount via a slow 9p bridge.
@@ -1335,8 +1329,8 @@ $blob"
   case "$blob" in
     *"violation of terms of service"*|*"terms of service violation"*)
       shopt -u nocasematch
-      echo "agy-delegate: blocked by Antigravity Terms of Service (HTTP 403) — Consumer OAuth is not supported inside third-party agents (https://antigravity.google/terms §6). Switch to a Google Cloud project ('2. Use a Google Cloud project'), Vertex AI ADC (AGY_ADC_AUTH=true), Gemini API key ({\"modelProvider\":\"gemini\"} + GEMINI_API_KEY), or https://github.com/google-gemini/gemini-api-cli." >&2
-      signal TOS_BLOCKED "Antigravity Terms of Service 403 — switch from Consumer OAuth to GCP / Vertex ADC / Gemini API key"
+      echo "agy-delegate: blocked by Antigravity Terms of Service (HTTP 403; https://antigravity.google/terms §6, https://antigravity.google/docs/faq). Suspensions apply only to Antigravity access with an appeal path for re-enablement (no impact on your broader Google account). Verify you are running an unmodified \`agy\` binary without credential extraction or proxying, use the appeal path if needed, or switch to a Google Cloud project ('2. Use a Google Cloud project'), Vertex AI ADC (AGY_ADC_AUTH=true), or a Gemini API key ({\"modelProvider\":\"gemini\"} + GEMINI_API_KEY)." >&2
+      signal TOS_BLOCKED "Antigravity Terms of Service 403 — Antigravity access restricted (appeal path available; no impact on broader Google account)"
       exit 11 ;;
     *quota*|*"rate limit"*|*"resource exhausted"*|*resource_exhausted*|\
     *"prepaid balance is insufficient"*|*"prepaid wallet"*|*prepaid_balance_exhausted*|\
@@ -1346,7 +1340,7 @@ $blob"
       shopt -u nocasematch; signal QUOTA_EXHAUSTED "agy quota / rate limit / spend cap / prepaid balance"; exit 10 ;;
     *unauthenticated*|*unauthorized*|*"sign in"*|*"please authenticate"*|*reauth*|\
     *"gemini_api_key environment variable is not set"*|*"authentication required"*)
-      shopt -u nocasematch; signal AUTH_REQUIRED "agy not authenticated — sign in via a Google Cloud project, set AGY_ADC_AUTH=true, or set modelProvider:gemini + GEMINI_API_KEY"; exit 11 ;;
+      shopt -u nocasematch; signal AUTH_REQUIRED "agy not authenticated — run \`agy\` to sign in (or choose '2. Use a Google Cloud project'), set AGY_ADC_AUTH=true, or set modelProvider:gemini + GEMINI_API_KEY"; exit 11 ;;
     *"timed out"*|*"deadline exceeded"*|*"--print-timeout expired"*|*"timeout waiting for cascade"*)
       shopt -u nocasematch; signal TIMEOUT "agy print-timeout / deadline exceeded"; exit 12 ;;
   esac

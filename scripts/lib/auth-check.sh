@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared auth-route detection and Consumer OAuth ToS §6 guard helpers.
+# Shared auth-route detection and optional Consumer OAuth policy guard helpers.
 #
 # Sourced by scripts/agy-delegate.sh, scripts/agy-handoff.sh, scripts/agy-job.sh,
 # scripts/doctor.sh, and hooks/check-agy.sh.
@@ -10,9 +10,12 @@
 #   * Bash 3.2 + BSD userland portable (macOS /bin/bash 3.2.57); probes Python 3
 #     across `python3`, `python`, and `py -3`, with a pure-POSIX shell fallback
 #     when no Python 3 interpreter is on PATH.
-#   * Fail-closed ONLY on high-confidence Consumer OAuth (`consumer` + `high`);
-#     ambiguous (`unknown_oauth`) and fresh/unauthenticated (`unknown`) states
-#     never block.
+#   * Default-allow since v0.32.2 (running unmodified `agy -p` as a tool/subagent
+#     is permitted under the 2026-12-01 Antigravity Terms & FAQ). When the opt-in
+#     enterprise policy `AGY_BLOCK_CONSUMER_OAUTH=1|true|on` is set (and
+#     `AGY_ALLOW_CONSUMER_OAUTH` is not truthy), fails closed ONLY on
+#     high-confidence Consumer OAuth (`consumer` + `high`); ambiguous
+#     (`unknown_oauth`) and fresh/unauthenticated (`unknown`) states never block.
 
 # Return 0 when $1 (trimmed, ASCII-lowercased) is one of `true`, `1`, or `on`
 # (matching agy's boolean env var parser — NOT `yes`).
@@ -806,19 +809,17 @@ emit("unknown", "none", "none")
 PY
 }
 
-# Print remediation instructions when Consumer OAuth is blocked before spawning agy.
+# Print remediation instructions when opt-in AGY_BLOCK_CONSUMER_OAUTH blocks Consumer OAuth before spawning agy.
 # $1 = caller name (e.g. agy-delegate, agy-handoff, or agy-job), $2 = detection source
 agy_print_consumer_oauth_block() {
   local caller="${1:-agy-delegate}" src="${2:-oauth}"
   cat >&2 <<EOF
-${caller}: blocked — Consumer OAuth detected (${src}).
-${caller}: Driving \`agy\` from third-party agents (such as Claude Code) under a consumer
-${caller}: login (Free, Google AI Pro/Ultra, or Google Workspace signed in via
-${caller}: "1. Google OAuth") is prohibited by Antigravity Additional Terms §6
-${caller}: (https://antigravity.google/terms, https://antigravity.google/docs/faq)
-${caller}: and may result in automated HTTP 403 / account restrictions.
+${caller}: blocked — Consumer OAuth detected (${src}) while AGY_BLOCK_CONSUMER_OAUTH=${AGY_BLOCK_CONSUMER_OAUTH:-1} is active.
+${caller}: AGY_BLOCK_CONSUMER_OAUTH (1|true|on) enforces a Google Cloud / Gemini API key / Enterprise
+${caller}: Gateway policy and rejects consumer logins (Free, Google AI Pro/Ultra, or Google
+${caller}: Workspace signed in via "1. Google OAuth").
 ${caller}:
-${caller}: Switch to a supported authentication route:
+${caller}: Switch to a Google Cloud or API-key authentication route:
 ${caller}:   1. Google Cloud project (PayGo or Gemini Enterprise):
 ${caller}:      run \`agy\` -> \`/logout\` -> choose "2. Use a Google Cloud project"
 ${caller}:   2. Vertex AI ADC (headless / VM / CI):
@@ -826,22 +827,30 @@ ${caller}:      export AGY_ADC_AUTH=true GOOGLE_CLOUD_PROJECT=<id> GOOGLE_CLOUD_
 ${caller}:   3. Gemini API key:
 ${caller}:      set {"modelProvider":"gemini"} in ~/.gemini/antigravity-cli/settings.json
 ${caller}:      and export GEMINI_API_KEY=<key>
-${caller}:   4. Official stateless API-key CLI for agents (no GCP setup):
+${caller}:   4. Official stateless API-key CLI for agents (no Google Cloud setup):
 ${caller}:      https://github.com/google-gemini/gemini-api-cli
 ${caller}:
-${caller}: (Human-only override, at your own risk: set AGY_ALLOW_CONSUMER_OAUTH=1 in your shell environment.)
+${caller}: Or, if consumer OAuth is permitted in your environment (unmodified \`agy -p\` is
+${caller}: permitted under https://antigravity.google/terms §6), unset AGY_BLOCK_CONSUMER_OAUTH
+${caller}: (or set AGY_ALLOW_CONSUMER_OAUTH=1 in your shell environment).
 EOF
 }
 
-# Synchronous pre-flight Consumer OAuth ToS §6 guard shared by agy-handoff and
-# agy-job start (and any wrapper without its own signal() helper).
-# Args: $1 = caller name (e.g. agy-handoff | agy-job)
+# Optional synchronous pre-flight Consumer OAuth policy guard shared by
+# agy-delegate, agy-handoff, and agy-job start.
+# Default (AGY_BLOCK_CONSUMER_OAUTH unset or non-truthy): returns 0 immediately.
+# Opt-in (AGY_BLOCK_CONSUMER_OAUTH truthy 1|true|on and AGY_ALLOW_CONSUMER_OAUTH
+# not truthy): blocks high-confidence Consumer OAuth (`consumer` + `high`) with
+# remediation + AGY_SIGNAL (teeing to AGY_USAGE_LOG / CLAUDE_PLUGIN_OPTION_USAGE_LOG
+# when set) and returns 11.
+# Args: $1 = caller name (e.g. agy-delegate | agy-handoff | agy-job)
 #       $2 = optional --settings raw value (inline JSON or path)
 #       $3 = optional model name for AGY_SIGNAL
-# Returns 0 when allowed, or prints remediation + AGY_SIGNAL (and tees to
-# AGY_USAGE_LOG / CLAUDE_PLUGIN_OPTION_USAGE_LOG if set) and returns 11.
 agy_guard_consumer_oauth() {
   local caller="${1:-agy-delegate}" custom_settings="${2:-}" model="${3:-}"
+  if ! agy_env_truthy "${AGY_BLOCK_CONSUMER_OAUTH:-}"; then
+    return 0
+  fi
   if agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then
     return 0
   fi
@@ -855,7 +864,7 @@ EOF
     local safe_src="" safe_model="" sig_line="" ulog=""
     safe_src="$(printf '%s' "$auth_src" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-80)"
     safe_model="$(printf '%s' "$model" | tr '\n\r\t' '   ' | tr -d '"\\' | cut -c1-120)"
-    sig_line="$(printf 'AGY_SIGNAL {"status":"CONSUMER_OAUTH_BLOCKED","reason":"Consumer OAuth detected (%s) — switch to GCP / Vertex ADC / Gemini API key (Antigravity ToS §6)","model":"%s","retry":""}' "$safe_src" "$safe_model")"
+    sig_line="$(printf 'AGY_SIGNAL {"status":"CONSUMER_OAUTH_BLOCKED","reason":"Consumer OAuth detected (%s) while AGY_BLOCK_CONSUMER_OAUTH is active — switch to Google Cloud / Vertex ADC / Gemini API key or unset AGY_BLOCK_CONSUMER_OAUTH","model":"%s","retry":""}' "$safe_src" "$safe_model")"
     printf '%s\n' "$sig_line" >&2
     ulog="${AGY_USAGE_LOG:-${CLAUDE_PLUGIN_OPTION_USAGE_LOG:-}}"
     if [ -n "$ulog" ]; then

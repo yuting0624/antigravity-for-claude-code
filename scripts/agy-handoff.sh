@@ -45,7 +45,7 @@
 #
 # Exit codes: 0 verified | 1 usage/refused | 2 executor failed and nothing verified |
 #             4 verification still failing after the fix-ups | 6 a named test file was modified |
-#             10 quota / prepaid balance | 11 auth / Consumer OAuth blocked (ToS §6) / ToS 403 |
+#             10 quota / prepaid balance | 11 auth / policy blocked (AGY_BLOCK_CONSUMER_OAUTH=1) / ToS 403 |
 #             12 executor timeout (and verification failed) | 13 agy missing |
 #             14 model unavailable | 15 permission denied | 16 cli flag/option error
 #
@@ -189,7 +189,7 @@ if [ "$PRINT" = "1" ]; then
   exit 0
 fi
 
-# ---- pre-flight Consumer OAuth ToS §6 guard (before --background and agy --new-project) ---
+# ---- optional pre-flight Consumer OAuth policy guard (before --background and agy --new-project) ---
 agy_guard_consumer_oauth "agy-handoff" "" "${MODEL:-}" || exit $?
 
 # ---- background: detach as an agy-job so status/result work unchanged --------------------------
