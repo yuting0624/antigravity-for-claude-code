@@ -12,7 +12,7 @@ are not exposed by `agy --print`, so the cheap-side cost must be priced separate
 import json, os, sys, glob
 
 def load_prices():
-    here = os.path.dirname(os.path.abspath(__file__))
+    here = os.path.dirname(os.path.realpath(__file__))
     for p in (os.path.join(here, "..", "prices.json"),
               os.path.join(here, "prices.json"), "prices.json"):
         try:

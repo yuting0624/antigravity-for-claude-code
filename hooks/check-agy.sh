@@ -19,9 +19,17 @@ if ! agy --version >/dev/null 2>&1; then
   echo "[antigravity] agy is on PATH but '--version' failed — it may need authentication (run \`agy\` once)." >&2
 fi
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
-AUTH_LIB="$HERE/../scripts/lib/auth-check.sh"
-if [ -r "$AUTH_LIB" ]; then
+_src="$0"; _i=0
+while [ -L "$_src" ] && [ "$_i" -lt 40 ]; do
+  _i=$((_i + 1))
+  _dir="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd 2>/dev/null)" || break
+  _next="$(readlink -- "$_src" 2>/dev/null)" || break
+  case "$_next" in /*|[A-Za-z]:/*|[A-Za-z]:\\*) _src="$_next" ;; *) _src="$_dir/$_next" ;; esac
+done
+HERE="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd 2>/dev/null || true)"
+unset _src _dir _next _i
+AUTH_LIB="${HERE:+$HERE/../scripts/lib/auth-check.sh}"
+if [ -n "$AUTH_LIB" ] && [ -r "$AUTH_LIB" ]; then
   # shellcheck source=../scripts/lib/auth-check.sh
   . "$AUTH_LIB"
   if agy_env_truthy "${AGY_BLOCK_CONSUMER_OAUTH:-}" && ! agy_env_truthy "${AGY_ALLOW_CONSUMER_OAUTH:-}"; then

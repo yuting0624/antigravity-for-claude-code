@@ -47,7 +47,19 @@
 #
 set -euo pipefail
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
+_src="$0"; _i=0
+while [ -L "$_src" ] && [ "$_i" -lt 40 ]; do
+  _i=$((_i + 1))
+  _dir="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd)" || exit 1
+  _src="$(readlink -- "$_src")" || exit 1
+  case "$_src" in /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;; *) _src="$_dir/$_src" ;; esac
+done
+if [ -L "$_src" ]; then
+  echo "$(basename -- "$0"): too many levels of symbolic links: $0" >&2
+  exit 1
+fi
+HERE="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd)" || exit 1
+unset _src _dir _i
 DELEGATE="$HERE/agy-delegate.sh"
 
 SERVICE=""

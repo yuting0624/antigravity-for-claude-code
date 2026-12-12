@@ -6,7 +6,19 @@
 # Python (not bash) because the job is JSON merging, YAML frontmatter rewriting and
 # 12k-char rule chunking — the repo already ships python3 scripts for the same reason.
 set -u
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+src="$0"; i=0
+while [ -L "$src" ] && [ "$i" -lt 40 ]; do
+  i=$((i + 1))
+  dir="$(CDPATH='' cd -P -- "$(dirname -- "$src")" && pwd)" || exit 1
+  src="$(readlink -- "$src")" || exit 1
+  case "$src" in /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;; *) src="$dir/$src" ;; esac
+done
+if [ -L "$src" ]; then
+  echo "$(basename -- "$0"): too many levels of symbolic links: $0" >&2
+  exit 1
+fi
+dir="$(CDPATH='' cd -P -- "$(dirname -- "$src")" && pwd)" || exit 1
+ROOT="$(CDPATH='' cd -P -- "$dir/.." && pwd)" || exit 1
 # Exit 16, the next free code in this plugin's contract (docs/TROUBLESHOOTING.md).
 # 13 is "agy not on PATH" and 14 is "model unavailable" — a missing python3 is
 # neither, and reusing either would misreport the dependency that is actually absent.

@@ -2,4 +2,17 @@
 # bin/ entrypoint on the Bash-tool PATH (Claude Code adds a plugin's bin/ to PATH).
 # $CLAUDE_PLUGIN_ROOT is NOT exported to model-run Bash (issue #11), so commands and
 # skills invoke this bare name; it forwards to the implementation in ../scripts/agy-delegate.sh.
-exec "$(cd "$(dirname "$0")/.." && pwd)/scripts/agy-delegate.sh" "$@"
+src="$0"; i=0
+while [ -L "$src" ] && [ "$i" -lt 40 ]; do
+  i=$((i + 1))
+  dir="$(CDPATH='' cd -P -- "$(dirname -- "$src")" && pwd)" || exit 1
+  src="$(readlink -- "$src")" || exit 1
+  case "$src" in /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;; *) src="$dir/$src" ;; esac
+done
+if [ -L "$src" ]; then
+  echo "$(basename -- "$0"): too many levels of symbolic links: $0" >&2
+  exit 1
+fi
+dir="$(CDPATH='' cd -P -- "$(dirname -- "$src")" && pwd)" || exit 1
+ROOT="$(CDPATH='' cd -P -- "$dir/.." && pwd)" || exit 1
+exec "$ROOT/scripts/agy-delegate.sh" "$@"
