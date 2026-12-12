@@ -4611,8 +4611,8 @@ done
 _so="$(PATH="$SYM_NOPY" "$SYM_ABS/agy-migrate" --help 2>&1)"; _src=$?
 check "bin/agy-migrate via symlink preserves exit 16 when python3 is absent (#133)" 16 "$_src" "python3 is required" "$_so"
 
-# 2. Relative symlinks (cross-directory relative target)
-REL_TO_BIN="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT/bin" "$SYM_REL")"
+# 2. Relative symlinks (cross-directory relative target; use realpath so macOS /var -> /private/var matches physical depth)
+REL_TO_BIN="$(python3 -c 'import os, sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' "$ROOT/bin" "$SYM_REL")"
 ln -s "$REL_TO_BIN/agy-delegate" "$SYM_REL/agy-delegate"
 ln -s "$REL_TO_BIN/agy-doctor" "$SYM_REL/agy-doctor"
 _so="$("$SYM_REL/agy-delegate" --help 2>&1)"; _src=$?
