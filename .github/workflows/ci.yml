@@ -25,13 +25,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shellcheck
 
       - name: ShellCheck (errors gate)
-        run: shellcheck --severity=error scripts/*.sh tests/*.sh hooks/*.sh
+        run: shellcheck --severity=error bin/* scripts/*.sh scripts/lib/*.sh tests/*.sh hooks/*.sh
 
       - name: ShellCheck (warnings, advisory)
-        run: shellcheck --severity=warning scripts/*.sh tests/*.sh hooks/*.sh || true
+        run: shellcheck --severity=warning bin/* scripts/*.sh scripts/lib/*.sh tests/*.sh hooks/*.sh || true
 
       - name: Python compile
-        run: python3 -m py_compile scripts/measure-session.py
+        run: python3 -m py_compile scripts/measure-session.py scripts/agy-migrate.py
 
       - name: Validate JSON manifests
         run: |

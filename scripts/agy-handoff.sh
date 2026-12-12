@@ -53,13 +53,26 @@
 # $AGY_USAGE_LOG when set), so `measure-session.py` prices a hand-off like any delegation.
 
 set -u
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_src="${BASH_SOURCE[0]}"; _i=0
+while [ -L "$_src" ] && [ "$_i" -lt 40 ]; do
+  _i=$((_i + 1))
+  _dir="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd)" || exit 1
+  _src="$(readlink -- "$_src")" || exit 1
+  case "$_src" in /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;; *) _src="$_dir/$_src" ;; esac
+done
+if [ -L "$_src" ]; then
+  echo "$(basename -- "${BASH_SOURCE[0]}"): too many levels of symbolic links: ${BASH_SOURCE[0]}" >&2
+  exit 1
+fi
+HERE="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd)" || exit 1
+SELF="$HERE/$(basename -- "$_src")"
+unset _src _dir _i
 DELEGATE="${AGY_DELEGATE_BIN:-$HERE/agy-delegate.sh}"
 REG="${ANTIGRAVITY_JOBS:-$HOME/.antigravity-jobs}"
 # shellcheck source=lib/auth-check.sh
 . "$HERE/lib/auth-check.sh"
 
-usage() { sed -n '/^# Usage:/,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' | sed '$d'; }
+usage() { sed -n '/^# Usage:/,/^# Exit codes/p' "$SELF" | sed 's/^# \{0,1\}//' | sed '$d'; }
 die() { echo "agy-handoff: $*" >&2; exit 1; }
 
 DIR="."; TIER="flash"; EFFORT=""; MODEL=""; TIMEOUT="120m"; FIX_TIMEOUT="60m"; VERIFY=""; VERIFY_TIMEOUT=1800
@@ -204,7 +217,7 @@ if [ "$BACKGROUND" = "1" ]; then
     case "$a" in -) continue ;; *) clean+=("$a") ;; esac
   done
   (
-    nohup "${BASH_SOURCE[0]}" ${clean[@]+"${clean[@]}"} - < "$jd/requirement" >"$jd/out" 2>"$jd/err"
+    nohup "$SELF" ${clean[@]+"${clean[@]}"} - < "$jd/requirement" >"$jd/out" 2>"$jd/err"
     rc=$?; tmp="$jd/.claim.$$.$RANDOM"
     if printf 'rc:%s\n' "$rc" > "$tmp" 2>/dev/null && { ln "$tmp" "$jd/final" 2>/dev/null || { [ ! -e "$jd/final" ] && ( set -C; printf 'rc:%s\n' "$rc" > "$jd/final" ) 2>/dev/null; }; }; then
       printf '%s\n' "$rc" > "$jd/rc.tmp" && mv -f "$jd/rc.tmp" "$jd/rc"
@@ -251,7 +264,8 @@ tail_for_prompt() { tail -n 150 "$1" | cut -c1-400 | head -c 12000; }
 
 # ---- register the repository with agy (zero-turn probe) -----------------------------------
 if [ "$NEW_PROJECT" != "off" ] && command -v agy >/dev/null 2>&1; then
-  ( cd "$DIR" && agy --new-project --output-format json -p /model </dev/null >/dev/null 2>&1 ) || true
+  # Prevent Git Bash / MSYS2 from rewriting `-p /model` to `C:/Program Files/Git/model` (#131).
+  ( cd "$DIR" && MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' agy --new-project --output-format json -p /model </dev/null >/dev/null 2>&1 ) || true
 fi
 
 # ---- step 1: the whole task ----------------------------------------------------------

@@ -4,8 +4,20 @@
 # Verifies the agy CLI is installed + authenticated and the plugin is wired up.
 #
 set -uo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$HERE/.." && pwd)"
+_src="$0"; _i=0
+while [ -L "$_src" ] && [ "$_i" -lt 40 ]; do
+  _i=$((_i + 1))
+  _dir="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd)" || exit 1
+  _src="$(readlink -- "$_src")" || exit 1
+  case "$_src" in /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;; *) _src="$_dir/$_src" ;; esac
+done
+if [ -L "$_src" ]; then
+  echo "$(basename -- "$0"): too many levels of symbolic links: $0" >&2
+  exit 1
+fi
+HERE="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd)" || exit 1
+ROOT="$(CDPATH='' cd -P -- "$HERE/.." && pwd)" || exit 1
+unset _src _dir _i
 ok()   { printf '  ✓ %s\n' "$*"; }
 bad()  { printf '  ✗ %s\n' "$*"; FAIL=1; }
 warn() { printf '  ⚠ %s\n' "$*"; }   # advisory; does NOT fail the check
@@ -424,7 +436,11 @@ allow_rules() {
     *)
       if ! ver_lt "$AGY_VER" 1.1.12; then
         local resolved
-        resolved="$(agy_guard 20 -p /permissions 2>/dev/null)"
+        # Prevent Git Bash / MSYS2 from rewriting `-p /permissions` into a Windows path (#131).
+        resolved="$(
+          export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+          agy_guard 20 -p /permissions 2>/dev/null
+        )"
         if [ -n "$resolved" ]; then
           printf '%s\n' "$resolved" | awk -F'\t' '$2 == "allow" && $3 != "" { print $3 }'
           return 0
@@ -544,7 +560,11 @@ if command -v agy >/dev/null 2>&1; then
       ''|*[!0-9.]*) : ;;
       *)
         if ! ver_lt "$AGY_VER" 1.1.11; then
-          RAW_EFF="$(agy_guard 20 --model "$PROBE_M" -p /model 2>/dev/null | head -1)"
+          # Prevent Git Bash / MSYS2 from rewriting `-p /model` to `C:/Program Files/Git/model` (#131).
+          RAW_EFF="$(
+            export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+            agy_guard 20 --model "$PROBE_M" -p /model 2>/dev/null | head -1
+          )"
           EFF="$(printf '%s\n' "$RAW_EFF" | cut -f1)"
           EFF_DISP="$(printf '%s\n' "$RAW_EFF" | cut -s -f2)"
           EFF_N="$(norm_model "$EFF")"

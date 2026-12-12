@@ -9,12 +9,20 @@
 # off / false / 0 / no / disabled). Default: on.
 #
 set -uo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"
+_src="$0"; _i=0
+while [ -L "$_src" ] && [ "$_i" -lt 40 ]; do
+  _i=$((_i + 1))
+  _dir="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd 2>/dev/null)" || break
+  _next="$(readlink -- "$_src" 2>/dev/null)" || break
+  case "$_next" in /*|[A-Za-z]:/*|[A-Za-z]:\\*) _src="$_next" ;; *) _src="$_dir/$_next" ;; esac
+done
+HERE="$(CDPATH='' cd -P -- "$(dirname -- "$_src")" && pwd 2>/dev/null || true)"
+unset _src _dir _next _i
 
 raw="$(printf '%s' "${CLAUDE_PLUGIN_OPTION_CODING_POLICY:-on}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 case "$raw" in
   off|false|0|no|disabled) exit 0 ;;
 esac
 
-cat "$HERE/policy-context.json"
+[ -n "$HERE" ] && [ -r "$HERE/policy-context.json" ] && cat "$HERE/policy-context.json"
 exit 0

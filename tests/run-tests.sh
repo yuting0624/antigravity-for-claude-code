@@ -3313,14 +3313,14 @@ pjson_chk=$(ROOT="$ROOT" python3 - <<'PY'
 import json, os
 pj = json.load(open(os.path.join(os.environ["ROOT"], ".claude-plugin", "plugin.json")))
 uc = pj["userConfig"]
-assert pj["version"] == "0.32.2", pj["version"]
+assert pj["version"] == "0.32.3", pj["version"]
 assert uc["timeout"]["default"] == "", uc["timeout"]["default"]
 assert uc["tier_neon"]["default"] == "", uc["tier_neon"]["default"]
 assert uc["tier_carbon"]["default"] == "", uc["tier_carbon"]["default"]
 print("OK")
 PY
 )
-check "plugin.json 0.32.2 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
+check "plugin.json 0.32.3 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
 
 # 2. Issue #123 Item 1: CLI flag / option errors -> exit 16 CLI_FLAG_ERROR (never exit 15 or 12)
 fl1_out=$(STUB_MODE=flag_undef_singular "$DELEGATE" "hi" 2>&1); fl1_rc=$?
@@ -4480,6 +4480,214 @@ check_job_done "agy-job start (--settings=) completes with exact rc=0 and STUB_O
 jid5=$(ANTIGRAVITY_JOBS="$JOB_OAUTH_REG" HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 "$JOB" start --print-command "dry run" 2>/dev/null); rc=$?
 check_job_id "agy-job start --print-command skips AGY_BLOCK_CONSUMER_OAUTH=1 guard (valid job ID + dir)" "$rc" "$jid5" "$JOB_OAUTH_REG"
 check_job_done "agy-job start --print-command completes with exact rc=0 and prints agy command" "$JOB_OAUTH_REG/$jid5" "agy --model"
+
+echo ""
+echo "== v0.32.3 Git Bash MSYS2 /model path-conversion guard (#131) & symlinked bin/ shims (#133) =="
+
+# ---- Issue #131: MSYS_NO_PATHCONV=1 & MSYS2_ARG_CONV_EXCL='*' on -p /model and -p /permissions ----
+MSYS_DIR="$TMP/msys-131"
+mkdir -p "$MSYS_DIR/bin" "$MSYS_DIR/repo"
+MSYS_LOG="$MSYS_DIR/agy.log"
+cat > "$MSYS_DIR/bin/agy" <<STUB131
+#!/usr/bin/env bash
+printf 'CALL|%s|%s|%s\n' "\${MSYS_NO_PATHCONV:-}" "\${MSYS2_ARG_CONV_EXCL:-}" "\$*" >> "$MSYS_LOG"
+case "\${1:-}" in
+  --version) echo "1.5.21"; exit 0 ;;
+  models)
+    for m in \${STUB_MODELS:-gemini-4-hydrogen-high gemini-4-hydrogen-low gemini-4-neon-high}; do
+      printf '%s\n' "\$m"
+    done
+    exit 0 ;;
+  --help)
+    echo "  --print-timeout  timeout"
+    exit 0 ;;
+esac
+for _a in "\$@"; do
+  if [ "\$_a" = "/model" ]; then
+    if [ "\${MSYS_NO_PATHCONV:-}" = "1" ] && [ "\${MSYS2_ARG_CONV_EXCL:-}" = "*" ]; then
+      printf '%s\t%s\n' "$(slug_of "$DEF_FLASH")" "$DEF_FLASH"
+    else
+      echo "It looks like you tried to pass /model from Git Bash (C:/Program Files/Git/model)"
+    fi
+    exit 0
+  fi
+  if [ "\$_a" = "/permissions" ]; then
+    if [ "\${MSYS_NO_PATHCONV:-}" = "1" ] && [ "\${MSYS2_ARG_CONV_EXCL:-}" = "*" ]; then
+      printf 'shared\tallow\tcommand(time)\n'
+    else
+      echo "C:/Program Files/Git/permissions"
+    fi
+    exit 0
+  fi
+done
+echo "MSYS_DELEGATE_OK"
+exit 0
+STUB131
+chmod +x "$MSYS_DIR/bin/agy"
+
+# 1. doctor.sh sets MSYS_NO_PATHCONV=1 + MSYS2_ARG_CONV_EXCL='*' on -p /model and -p /permissions,
+#    and does NOT leak them into --version or models probes.
+: > "$MSYS_LOG"
+doc131_out="$(
+  unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+  PATH="$MSYS_DIR/bin:$PATH" "$ROOT/scripts/doctor.sh" 2>&1
+)"; doc131_rc=$?
+doc131_log="$(cat "$MSYS_LOG")"
+check "doctor.sh passes --model takes effect when stub requires MSYS2 env vars on -p /model (#131)" 0 "$doc131_rc" "--model takes effect" "$doc131_out"
+check "doctor.sh -p /model call receives MSYS_NO_PATHCONV=1, MSYS2_ARG_CONV_EXCL=*, and literal /model (#131)" 0 0 "CALL|1|*|--model $DEF_FLASH -p /model" "$doc131_log"
+check "doctor.sh -p /permissions call receives MSYS_NO_PATHCONV=1, MSYS2_ARG_CONV_EXCL=*, and literal /permissions (#131)" 0 0 "CALL|1|*|-p /permissions" "$doc131_log"
+check "doctor.sh surfaces bad rule returned by -p /permissions under MSYS2 guard (#131)" 0 "$doc131_rc" "permissions.allow:" "$doc131_out"
+check "doctor.sh --version probe does NOT inherit forced MSYS2 env vars (#131)" 0 0 "CALL|||--version" "$doc131_log"
+check "doctor.sh models probe does NOT inherit forced MSYS2 env vars (#131)" 0 0 "CALL|||models" "$doc131_log"
+
+# 2. agy-handoff.sh sets MSYS_NO_PATHCONV=1 + MSYS2_ARG_CONV_EXCL='*' on its --new-project -p /model probe,
+#    and does NOT leak them into the subsequent agy-delegate call.
+HO131_DEL_LOG="$MSYS_DIR/handoff-del.log"
+cat > "$MSYS_DIR/fake-delegate" <<FDEL131
+#!/usr/bin/env bash
+printf 'DEL|%s|%s\n' "\${MSYS_NO_PATHCONV:-}" "\${MSYS2_ARG_CONV_EXCL:-}" >> "$HO131_DEL_LOG"
+echo "FAKE_DELEGATE_OK"
+exit 0
+FDEL131
+chmod +x "$MSYS_DIR/fake-delegate"
+: > "$MSYS_LOG"; : > "$HO131_DEL_LOG"
+ho131_out="$(
+  unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+  PATH="$MSYS_DIR/bin:$PATH" AGY_DELEGATE_BIN="$MSYS_DIR/fake-delegate" \
+    "$ROOT/scripts/agy-handoff.sh" --no-verify --dir "$MSYS_DIR/repo" "implement feature" 2>&1
+)"; ho131_rc=$?
+ho131_log="$(cat "$MSYS_LOG")"
+ho131_del="$(cat "$HO131_DEL_LOG")"
+check "agy-handoff.sh --new-project -p /model probe succeeds with MSYS2 guard (#131)" 0 "$ho131_rc" "UNVERIFIED" "$ho131_out"
+check "agy-handoff.sh passes MSYS_NO_PATHCONV=1, MSYS2_ARG_CONV_EXCL=*, and literal /model to agy (#131)" 0 0 "CALL|1|*|--new-project --output-format json -p /model" "$ho131_log"
+check "agy-handoff.sh does NOT leak MSYS2 env vars to agy-delegate (#131)" 0 0 "DEL||" "$ho131_del"
+
+# 3. agy-delegate.sh normal invocation does NOT force MSYS_NO_PATHCONV=1 or MSYS2_ARG_CONV_EXCL when unset
+: > "$MSYS_LOG"
+del131_out="$(
+  unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+  PATH="$MSYS_DIR/bin:$PATH" "$DELEGATE" --dir "$MSYS_DIR/repo" "hello world" 2>&1
+)"; del131_rc=$?
+del131_log="$(cat "$MSYS_LOG")"
+check "agy-delegate.sh runs normally without forcing MSYS2 env vars (#131)" 0 "$del131_rc" "MSYS_DELEGATE_OK" "$del131_out"
+check "agy-delegate.sh leaves MSYS_NO_PATHCONV and MSYS2_ARG_CONV_EXCL unset on agy call (#131)" 0 0 "CALL|||--model " "$del131_log"
+
+# ---- Issue #133: bin/* shims, scripts/*.sh, scripts/measure-session.py, hooks/*.sh through symlinks ----
+SYM_BASE="$TMP/sym-133"
+SYM_ABS="$SYM_BASE/abs-bin"
+SYM_REL="$SYM_BASE/rel-bin"
+SYM_HOP1="$SYM_BASE/hop1"
+SYM_HOP2="$SYM_BASE/hop2"
+SYM_SPACE="$SYM_BASE/dir with spaces/sym bin"
+SYM_PDIR="$SYM_BASE/parent-link"
+SYM_DIRECT="$SYM_BASE/direct-scripts"
+mkdir -p "$SYM_ABS" "$SYM_REL" "$SYM_HOP1" "$SYM_HOP2" "$SYM_SPACE" "$SYM_DIRECT"
+
+# 1. Absolute symlinks for ALL 10 bin/* shims
+for _b in agy-cost-compare agy-delegate agy-doctor agy-handoff agy-job agy-media agy-migrate agy-trace cloud-debug measure-session; do
+  ln -s "$ROOT/bin/$_b" "$SYM_ABS/$_b"
+done
+
+for _b in agy-delegate agy-handoff agy-job agy-media agy-trace cloud-debug; do
+  _so="$("$SYM_ABS/$_b" --help 2>&1)"; _src=$?
+  check "bin/$_b via absolute symlink runs --help (rc=0, not 126/127) (#133)" 0 "$_src" "Usage:" "$_so"
+done
+_so="$("$SYM_ABS/agy-doctor" 2>&1)"; _src=$?
+check "bin/agy-doctor via absolute symlink reaches scripts/doctor.sh and finds plugin.json (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+_so="$("$SYM_ABS/agy-migrate" --help 2>&1)"; _src=$?
+check "bin/agy-migrate via absolute symlink runs --help (#133)" 0 "$_src" "agy-migrate" "$_so"
+_so="$("$SYM_ABS/agy-cost-compare" 2>&1)"; _src=$?
+check "bin/agy-cost-compare via absolute symlink reaches scripts/agy-cost-compare.sh (usage exit 1, not 126) (#133)" 1 "$_src" "usage: agy-cost-compare.sh" "$_so"
+_so="$("$SYM_ABS/measure-session" 2>&1)"; _src=$?
+check "bin/measure-session via absolute symlink reaches scripts/measure-session.py (usage exit 1, not 126) (#133)" 1 "$_src" "measure-session.py" "$_so"
+
+# bin/agy-migrate preserves exit 16 when python3 is missing even through a symlink
+SYM_NOPY="$SYM_BASE/no-py-bin"
+mkdir -p "$SYM_NOPY"
+for _u in bash dirname basename readlink pwd; do
+  _up="$(command -v "$_u" 2>/dev/null || true)"
+  [ -n "$_up" ] && ln -sf "$_up" "$SYM_NOPY/$_u"
+done
+_so="$(PATH="$SYM_NOPY" "$SYM_ABS/agy-migrate" --help 2>&1)"; _src=$?
+check "bin/agy-migrate via symlink preserves exit 16 when python3 is absent (#133)" 16 "$_src" "python3 is required" "$_so"
+
+# 2. Relative symlinks (cross-directory relative target; use realpath so macOS /var -> /private/var matches physical depth)
+REL_TO_BIN="$(python3 -c 'import os, sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' "$ROOT/bin" "$SYM_REL")"
+ln -s "$REL_TO_BIN/agy-delegate" "$SYM_REL/agy-delegate"
+ln -s "$REL_TO_BIN/agy-doctor" "$SYM_REL/agy-doctor"
+_so="$("$SYM_REL/agy-delegate" --help 2>&1)"; _src=$?
+check "bin/agy-delegate via relative symlink succeeds (#133)" 0 "$_src" "Usage:" "$_so"
+_so="$("$SYM_REL/agy-doctor" 2>&1)"; _src=$?
+check "bin/agy-doctor via relative symlink succeeds (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+
+# 3. Multi-hop chained symlinks (3 hops mixing relative & absolute targets) + CDPATH resilience
+ln -s "$ROOT/bin/agy-delegate" "$SYM_HOP1/link1"
+ln -s "../hop1/link1" "$SYM_HOP2/link2"
+ln -s "../hop2/link2" "$SYM_REL/link3"
+_so="$(CDPATH="$TMP" "$SYM_REL/link3" --help 2>&1)"; _src=$?
+check "bin/agy-delegate via 3-hop chained relative+absolute symlink (with CDPATH set) succeeds (#133)" 0 "$_src" "Usage:" "$_so"
+
+# 4. Symlinked parent directory (linkdir -> $ROOT/bin)
+ln -s "$ROOT/bin" "$SYM_PDIR"
+_so="$("$SYM_PDIR/agy-delegate" --help 2>&1)"; _src=$?
+check "bin/agy-delegate via symlinked parent dir succeeds (#133)" 0 "$_src" "Usage:" "$_so"
+_so="$("$SYM_PDIR/agy-doctor" 2>&1)"; _src=$?
+check "bin/agy-doctor via symlinked parent dir finds plugin root (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+
+# 5. Directory path containing spaces (both direct symlink and chained relative symlink)
+mkdir -p "$SYM_BASE/mid with spaces"
+ln -s "$ROOT/bin/agy-delegate" "$SYM_BASE/mid with spaces/hop-del"
+ln -s "../../mid with spaces/hop-del" "$SYM_SPACE/agy-delegate"
+ln -s "$ROOT/bin/agy-doctor" "$SYM_SPACE/agy-doctor"
+ln -s "$ROOT/bin/agy-handoff" "$SYM_SPACE/agy-handoff"
+ln -s "$ROOT/bin/agy-migrate" "$SYM_SPACE/agy-migrate"
+_so="$("$SYM_SPACE/agy-delegate" --help 2>&1)"; _src=$?
+check "bin/agy-delegate via chained symlink in directory with spaces succeeds (#133)" 0 "$_src" "Usage:" "$_so"
+_so="$("$SYM_SPACE/agy-doctor" 2>&1)"; _src=$?
+check "bin/agy-doctor via symlink in directory with spaces succeeds (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+_so="$("$SYM_SPACE/agy-handoff" --help 2>&1)"; _src=$?
+check "bin/agy-handoff via symlink in directory with spaces succeeds (#133)" 0 "$_src" "Usage:" "$_so"
+_so="$("$SYM_SPACE/agy-migrate" --help 2>&1)"; _src=$?
+check "bin/agy-migrate via symlink in directory with spaces succeeds (#133)" 0 "$_src" "agy-migrate" "$_so"
+
+# 6. Direct symlinks to scripts/*.sh, scripts/measure-session.py, and hooks/*.sh
+ln -s "$ROOT/scripts/agy-delegate.sh" "$SYM_DIRECT/agy-delegate.sh"
+ln -s "$ROOT/scripts/doctor.sh" "$SYM_DIRECT/doctor.sh"
+ln -s "$ROOT/scripts/agy-handoff.sh" "$SYM_DIRECT/agy-handoff.sh"
+ln -s "$ROOT/scripts/agy-job.sh" "$SYM_DIRECT/agy-job.sh"
+ln -s "$ROOT/scripts/agy-cost-compare.sh" "$SYM_DIRECT/agy-cost-compare.sh"
+ln -s "$ROOT/scripts/agy-media.sh" "$SYM_DIRECT/agy-media.sh"
+ln -s "$ROOT/scripts/cloud-debug.sh" "$SYM_DIRECT/cloud-debug.sh"
+ln -s "$ROOT/scripts/measure-session.py" "$SYM_DIRECT/measure-session.py"
+ln -s "$ROOT/hooks/check-agy.sh" "$SYM_DIRECT/check-agy.sh"
+ln -s "$ROOT/hooks/inject-policy.sh" "$SYM_DIRECT/inject-policy.sh"
+
+_so="$(STUB_MODE=text "$SYM_DIRECT/agy-delegate.sh" "hello via symlink" 2>/dev/null)"; _src=$?
+check "direct symlink to scripts/agy-delegate.sh sources lib/ and runs (#133)" 0 "$_src" "STUB_OK" "$_so"
+_so="$("$SYM_DIRECT/doctor.sh" 2>&1)"; _src=$?
+check "direct symlink to scripts/doctor.sh sources lib/ and finds plugin.json (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+_so="$("$SYM_DIRECT/agy-handoff.sh" --help 2>&1)"; _src=$?
+check "direct symlink to scripts/agy-handoff.sh resolves SELF for usage() (#133)" 0 "$_src" "Usage:" "$_so"
+SYM_HO_REG="$SYM_BASE/ho-bg-reg"; mkdir -p "$SYM_HO_REG" "$SYM_BASE/ho-repo"
+_hjid="$(ANTIGRAVITY_JOBS="$SYM_HO_REG" AGY_DELEGATE_BIN="$MSYS_DIR/fake-delegate" "$SYM_DIRECT/agy-handoff.sh" --background --no-verify --dir "$SYM_BASE/ho-repo" "bg via symlink" 2>/dev/null)"; _hrc=$?
+check_job_id "direct symlink to scripts/agy-handoff.sh --background spawns detached job (#133)" "$_hrc" "$_hjid" "$SYM_HO_REG"
+check_job_done "direct symlink to scripts/agy-handoff.sh --background completes via resolved SELF (#133)" "$SYM_HO_REG/$_hjid" "UNVERIFIED"
+_so="$("$SYM_DIRECT/agy-job.sh" --help 2>&1)"; _src=$?
+check "direct symlink to scripts/agy-job.sh sources lib/ and runs --help (#133)" 0 "$_src" "Usage:" "$_so"
+_so="$("$SYM_DIRECT/agy-cost-compare.sh" 2>&1)"; _src=$?
+check "direct symlink to scripts/agy-cost-compare.sh sources lib/ and prints usage (#133)" 1 "$_src" "usage: agy-cost-compare.sh" "$_so"
+_so="$("$SYM_DIRECT/agy-media.sh" --help 2>&1)"; _src=$?
+check "direct symlink to scripts/agy-media.sh runs --help (#133)" 0 "$_src" "Usage:" "$_so"
+_so="$("$SYM_DIRECT/cloud-debug.sh" --help 2>&1)"; _src=$?
+check "direct symlink to scripts/cloud-debug.sh runs --help (#133)" 0 "$_src" "Usage:" "$_so"
+SYM_MS_SESS="$SYM_BASE/session.jsonl"
+printf '{"type":"assistant","message":{"model":"claude-opus-4-6","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n' > "$SYM_MS_SESS"
+_so="$(cd "$SYM_BASE" && "$SYM_DIRECT/measure-session.py" "$SYM_MS_SESS" 2>&1)"; _src=$?
+check "direct symlink to scripts/measure-session.py locates prices.json via realpath (#133)" 0 "$_src" "USD" "$_so"
+_so="$("$SYM_DIRECT/inject-policy.sh" 2>&1)"; _src=$?
+check "direct symlink to hooks/inject-policy.sh reads policy-context.json (#133)" 0 "$_src" "additionalContext" "$_so"
+_so="$( { HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 "$SYM_DIRECT/check-agy.sh" >/dev/null; } 2>&1 )"; _src=$?
+check "direct symlink to hooks/check-agy.sh resolves auth-check.sh and exits 0 (#133)" 0 "$_src" "Consumer OAuth detected" "$_so"
 
 echo ""
 if [ "$SKIP" -gt 0 ]; then
