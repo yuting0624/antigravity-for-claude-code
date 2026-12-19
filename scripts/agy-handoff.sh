@@ -19,7 +19,7 @@
 #   agy-handoff [options] "<requirement>"        # or `-` to read the requirement from stdin
 # Options:
 #   -d, --dir <repo>            repository root (default: .); refused for $HOME and /
-#   -t, --tier <flash|flash-lo|pro>  executor tier (default: flash = Gemini 4 Hydrogen High)
+#   -t, --tier <flash|flash-lo|pro>  executor tier (default: flash = Gemini Helium High)
 #   -e, --effort <level>        reasoning effort override (low|medium|high|xhigh|max)
 #   -m, --model <exact name>    exact agy model instead of a tier
 #       --timeout <dur>         executor timeout for the main delegation (default: 120m)

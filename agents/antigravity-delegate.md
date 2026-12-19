@@ -65,8 +65,8 @@ cannot write files even via the shell. Never reconstruct file contents in your r
 agy-delegate [options] "<task>"
 ```
 
-Options: `--tier flash|flash-lo|pro|neon|carbon|argon|flash-38` (`flash` = Gemini 4 Hydrogen High, `flash-lo` = Hydrogen Low,
-`pro` / `neon` = Gemini 4 Neon High, `carbon` = Gemini 4 Carbon High, `argon` = Gemini 4 Argon High, `flash-38` = Gemini 3.8 Flash High; plus `--effort low|medium|high|xhigh|max`) · `--dir .`
+Options: `--tier flash|flash-lo|pro|neon|carbon|helium|hydrogen|argon|flash-38` (`flash` / `helium` = Gemini Helium High, `flash-lo` = Helium Low,
+`pro` / `neon` = Gemini Neon High, `carbon` = Gemini Carbon High, `hydrogen` = Gemini Hydrogen High, `argon` = Gemini Argon High, `flash-38` = Gemini 3.8 Flash High; plus `--effort low|medium|high|xhigh|max`) · `--dir .`
 (pass `.` or a literal subdirectory inside the current working directory — the `PreToolUse` gate blocks
 `--settings` and confines `-d`/`--dir`/`--add-dir` to `cwd`; always prefer `--dir .` over pasting code) · `--read-only` (`--allow-url` when URL reads are needed; sets `agentMode: ""` and `allowNonWorkspaceAccess: false` to disable
 `agy 1.5.7+` default `Auto` mode, including `1.5.14+` outside-workspace reads and `1.5.16+` outside-workspace VCS-repo/additive writes; cannot be combined with `--yolo` or `--mode accept-edits|auto`) · `--mode accept-edits` (approves workspace file edits without

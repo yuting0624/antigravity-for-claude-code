@@ -5,15 +5,16 @@ argument-hint: "[--tier flash|flash-lo|pro] [--timeout 15m] <what to research>"
 
 Run a multi-source research pass on the topic below, following the `antigravity`
 skill's **Deep-research recipe** and **Verification gates**. Antigravity (`agy` / Gemini)
-is the fast, grounded search worker (`flash` = Gemini 4 Hydrogen High, ~2.5x faster on
-multi-query research loops; auto-falls-back to 3.8 Flash High on plans without Hydrogen);
+is the fast, grounded search worker (`flash` = Gemini Helium High, fast worker model
+with >40% fewer output tokens than Hydrogen; auto-falls-back through Gemini Hydrogen High,
+Gemini 4 Hydrogen High, and 3.8 Flash High on plans or older agy versions without Helium);
 **you (Claude) own the plan, the verification, and the synthesis**. agy's print-mode
 citations are coarse (often domain-level) and it can present parametric "knowledge" as a
 sourced fact — so never ship its citations unchecked.
 
 Input: $ARGUMENTS
 
-Parse optional `--tier <flash|flash-lo|pro>` (default `flash` for step 2 fan-out search; if passed, use it for step 2, while keeping `pro` for step 3 quote verification unless `--tier` was explicitly set to override all calls) and `--timeout <dur>` (default `15m` for step 2 fan-out search — multi-query web search + URL reads routinely take 3–5 min per call and hit `agy-delegate`'s 5m default, #115; default `10m` for step 3 single-URL verification). If the remaining topic is empty, ask the user what to research (AskUserQuestion) before starting.
+Parse optional `--tier <flash|flash-lo|pro|neon|carbon|helium|hydrogen|argon|flash-38>` (default `flash` for step 2 fan-out search; if passed, use it for step 2, while keeping `pro` for step 3 quote verification unless `--tier` was explicitly set to override all calls) and `--timeout <dur>` (default `15m` for step 2 fan-out search — multi-query web search + URL reads routinely take 3–5 min per call and hit `agy-delegate`'s 5m default, #115; default `10m` for step 3 single-URL verification). If the remaining topic is empty, ask the user what to research (AskUserQuestion) before starting.
 
 Do this:
 1. **Plan (you).** Break the topic into 3–6 sub-questions and list the load-bearing claims that must be verified. You own scope and final synthesis.

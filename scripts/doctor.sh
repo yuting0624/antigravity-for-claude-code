@@ -115,7 +115,7 @@ tier_cache_put() { # $1 = slot (flash|flash-lo|pro), $2 = fallback model (empty 
 }
 
 # Normalize a model id to lowercase alphanumerics only, so a configured display name
-# ("Gemini 4 Hydrogen (High)") and an `agy models` entry survive comparison regardless of
+# ("Gemini Helium (High)") and an `agy models` entry survive comparison regardless of
 # format. agy 1.1.5 switched `agy models` output from display names to slugs
 # (`gemini-3.5-flash`), which broke a strict grep and made doctor falsely warn that every
 # tier model was missing (they still worked). Both forms normalize to a comparable core.
@@ -170,11 +170,11 @@ first_present_fallback() {
   local cands=()
   case "$tier" in
     flash)
-      cands=("Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash") ;;
+      cands=("Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash") ;;
     flash-lo)
-      cands=("Gemini 3.8 Flash (Low)" "Gemini 3.5 Flash Lite" "Gemini 3.7 Flash (Low)" "Gemini 3.1 Flash Lite") ;;
+      cands=("Gemini Hydrogen (Low)" "Gemini 4 Hydrogen (Low)" "Gemini 3.8 Flash (Low)" "Gemini 3.5 Flash Lite" "Gemini 3.7 Flash (Low)" "Gemini 3.1 Flash Lite") ;;
     pro)
-      cands=("Gemini 4 Carbon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)") ;;
+      cands=("Gemini 4 Neon (High)" "Gemini Carbon (High)" "Gemini 4 Carbon (High)" "Gemini Argon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini Helium (High)" "Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)") ;;
   esac
   for cand in "${cands[@]:-}"; do
     [ -n "$cand" ] || continue
@@ -221,7 +221,7 @@ suggest_models() {
       case "$n" in *orchestrator*|*coordinator*) continue ;; esac
       if [ "$fam" = "pro" ] && case "$n" in *neon*|*carbon*|*argon*|*pro*|*opus*|*sonnet*) true ;; *) false ;; esac; then
         family+=("$disp")
-      elif [ "$fam" = "flash" ] && case "$n" in *hydrogen*|*flash*) true ;; *) false ;; esac; then
+      elif [ "$fam" = "flash" ] && case "$n" in *helium*|*hydrogen*|*flash*) true ;; *) false ;; esac; then
         family+=("$disp")
       fi
     fi
@@ -544,9 +544,9 @@ if command -v agy >/dev/null 2>&1; then
     ok "agy authenticated — $(printf '%s' "$MODELS" | grep -c . ) models available"
     # 2b. configured tier->model names exist (respecting userConfig remaps and automatic
     # plan fallbacks; pinned against agy-delegate.sh in tests/run-tests.sh).
-    FLASH="${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-Gemini 4 Hydrogen (High)}"
-    FLASH_LO="${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-Gemini 4 Hydrogen (Low)}"
-    PRO="${CLAUDE_PLUGIN_OPTION_TIER_PRO:-Gemini 4 Neon (High)}"
+    FLASH="${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-Gemini Helium (High)}"
+    FLASH_LO="${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-Gemini Helium (Low)}"
+    PRO="${CLAUDE_PLUGIN_OPTION_TIER_PRO:-Gemini Neon (High)}"
     check_tier_slot "flash"    "$FLASH"    "${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-}"
     PROBE_M="${LAST_EFFECTIVE_TIER_MODEL:-$FLASH}"
     check_tier_slot "flash-lo" "$FLASH_LO" "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-}"

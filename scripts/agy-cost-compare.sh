@@ -15,7 +15,7 @@
 #     with the real rates for your project before quoting numbers. Per 1M tokens, USD.
 #
 # Usage:
-#   agy-cost-compare.sh [-t flash|flash-lo|lite|pro|neon|carbon|argon|flash-38] [-m model] [-e effort] [--yolo] "the task prompt"
+#   agy-cost-compare.sh [-t flash|flash-lo|lite|pro|neon|carbon|helium|hydrogen|argon|flash-38] [-m model] [-e effort] [--yolo] "the task prompt"
 #
 # Env overrides (USD per 1M tokens):
 #   CLAUDE_IN_PER_M  CLAUDE_OUT_PER_M     (default: prices.json claude_opus,
@@ -66,16 +66,18 @@ PROMPT="${*:-}"
 
 # Configured tier models (PRO_MODEL pinned against agy-delegate.sh and doctor.sh in run-tests.sh);
 # overridden below if agy-delegate reports a different model in AGY_USAGE or a runtime fallback.
-FLASH_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-Gemini 4 Hydrogen (High)}"
-FLASH_LO_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-Gemini 4 Hydrogen (Low)}"
-PRO_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_PRO:-Gemini 4 Neon (High)}"
+FLASH_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-Gemini Helium (High)}"
+FLASH_LO_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-Gemini Helium (Low)}"
+PRO_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_PRO:-Gemini Neon (High)}"
 case "$TIER" in
   flash)         RESOLVED_MODEL="$FLASH_MODEL" ;;
   flash-lo|lite) RESOLVED_MODEL="$FLASH_LO_MODEL" ;;
   pro)           RESOLVED_MODEL="$PRO_MODEL" ;;
-  neon)          RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_NEON:-Gemini 4 Neon (High)}" ;;
-  carbon)        RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_CARBON:-Gemini 4 Carbon (High)}" ;;
-  argon)         RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_ARGON:-Gemini 4 Argon (High)}" ;;
+  neon)          RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_NEON:-Gemini Neon (High)}" ;;
+  carbon)        RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_CARBON:-Gemini Carbon (High)}" ;;
+  helium)        RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_HELIUM:-Gemini Helium (High)}" ;;
+  hydrogen)      RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_HYDROGEN:-Gemini Hydrogen (High)}" ;;
+  argon)         RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_ARGON:-Gemini Argon (High)}" ;;
   flash-38)      RESOLVED_MODEL="${CLAUDE_PLUGIN_OPTION_TIER_FLASH_38:-Gemini 3.8 Flash (High)}" ;;
   *)             RESOLVED_MODEL="$FLASH_MODEL" ;;
 esac
@@ -143,6 +145,7 @@ def deck_for_model(pm, tier, d, pricing_date):
         ("neon" in s, "gemini_neon"),
         ("carbon" in s, "gemini_carbon"),
         ("argon" in s, "gemini_argon"),
+        ("helium" in s, "gemini_flash"),
         ("hydrogen" in s, "gemini_hydrogen"),
         ("3.5" in s and "lite" in s, "gemini_flash_lite_35"),
         ("3.1" in s and "lite" in s, "gemini_flash_lite_31"),
@@ -160,6 +163,8 @@ def deck_for_model(pm, tier, d, pricing_date):
         "pro": "gemini_neon",
         "neon": "gemini_neon",
         "carbon": "gemini_carbon",
+        "helium": "gemini_flash",
+        "hydrogen": "gemini_hydrogen",
         "argon": "gemini_argon",
         "flash-38": "gemini_flash_38",
     }

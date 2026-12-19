@@ -15,18 +15,18 @@
 #   * Structured JSON unwrapping (`--output-format json` on agy >= 1.1.8) with
 #     plain-text fallback, non-empty stdout guarantee, and structured AGY_USAGE /
 #     AGY_SIGNAL telemetry on stderr.
-#   * Human-friendly Gemini 4 tier names (`flash` = Hydrogen High, `flash-lo` =
-#     Hydrogen Low, `pro` = Neon High) with 1-hop `Available models:` pruning
-#     and a 6-hour fingerprinted warm fallback cache on plans without Neon/Carbon/Hydrogen.
+#   * Human-friendly Gemini tier names (`flash` = Helium High, `flash-lo` =
+#     Helium Low, `pro` = Neon High) with 1-hop `Available models:` pruning
+#     and a 6-hour fingerprinted warm fallback cache on plans without Neon/Carbon/Helium/Hydrogen.
 #
 # Usage:
 #   agy-delegate.sh [options] "the task prompt"
 #   echo "long prompt" | agy-delegate.sh [options] -      # read prompt from stdin
 #
 # Options:
-#   -t, --tier <flash|flash-lo|pro>  Model tier (default: flash = Gemini 4 Hydrogen High;
-#                                    flash-lo/lite = Hydrogen Low; pro = Gemini 4 Neon High;
-#                                    power aliases: neon, carbon, argon, flash-38)
+#   -t, --tier <flash|flash-lo|pro>  Model tier (default: flash = Gemini Helium (High);
+#                                    flash-lo/lite = Gemini Helium (Low); pro = Gemini Neon (High);
+#                                    power aliases: neon, carbon, helium, hydrogen, argon, flash-38)
 #   -e, --effort <low|medium|high|xhigh|max>
 #                                    Reasoning effort override (rewrites tier display-name suffix,
 #                                    or passes --effort to agy for base slugs / gateway models)
@@ -308,14 +308,14 @@ effort_display_label() {
 }
 
 # Rewrite `(Low|Medium|High|XHigh|Max)` at the end of a display name ($1) to effort ($2),
-# respecting per-family effort caps (`max` -> `xhigh` on Hydrogen/Neon; `xhigh|max` -> `high`
+# respecting per-family effort caps (`max` -> `xhigh` on Hydrogen/Neon/Helium; `xhigh|max` -> `high`
 # on Carbon/Argon/Flash; non-low -> `high` on 3.1 Pro). Returns 0 and prints the rewritten
 # name when $1 has a parenthesized effort suffix; returns 1 when $1 is an effortless name/slug
 # (caller should pass `--effort` directly to agy).
 rewrite_display_effort() {
   local m="$1" eff="$2" lbl prefix
   case "$m" in
-    *"Hydrogen"*|*"Neon"*)
+    *"Hydrogen"*|*"Neon"*|*"Helium"*)
       [ "$eff" = "max" ] && eff="xhigh" ;;
     *"3.1 Pro ("*)
       case "$eff" in low) eff="low" ;; *) eff="high" ;; esac ;;
@@ -543,18 +543,20 @@ permission_denied() {   # $1 = "shown" when the caller already echoed $ERR
 usage() { sed -n '/^# Usage:/,/^# Exit codes:/p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 # --- map a tier to an exact agy model name (see `agy models`) ---
-# Primary 3-tier Gemini 4 lineup: flash = Hydrogen (High), flash-lo = Hydrogen (Low),
-# pro = Neon (High); plus power/cost aliases neon, carbon, argon, and flash-38.
+# Primary 3-tier lineup: flash = Helium (High), flash-lo = Helium (Low),
+# pro = Neon (High); plus power/cost aliases neon, carbon, helium, hydrogen, argon, and flash-38.
 model_for_tier() {
   case "$1" in
-    flash)         echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-Gemini 4 Hydrogen (High)}" ;;
-    flash-lo|lite) echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-Gemini 4 Hydrogen (Low)}" ;;
-    pro)           echo "${CLAUDE_PLUGIN_OPTION_TIER_PRO:-Gemini 4 Neon (High)}" ;;
-    neon)          echo "${CLAUDE_PLUGIN_OPTION_TIER_NEON:-Gemini 4 Neon (High)}" ;;
-    carbon)        echo "${CLAUDE_PLUGIN_OPTION_TIER_CARBON:-Gemini 4 Carbon (High)}" ;;
-    argon)         echo "${CLAUDE_PLUGIN_OPTION_TIER_ARGON:-Gemini 4 Argon (High)}" ;;
+    flash)         echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-Gemini Helium (High)}" ;;
+    flash-lo|lite) echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-Gemini Helium (Low)}" ;;
+    pro)           echo "${CLAUDE_PLUGIN_OPTION_TIER_PRO:-Gemini Neon (High)}" ;;
+    neon)          echo "${CLAUDE_PLUGIN_OPTION_TIER_NEON:-Gemini Neon (High)}" ;;
+    carbon)        echo "${CLAUDE_PLUGIN_OPTION_TIER_CARBON:-Gemini Carbon (High)}" ;;
+    helium)        echo "${CLAUDE_PLUGIN_OPTION_TIER_HELIUM:-Gemini Helium (High)}" ;;
+    hydrogen)      echo "${CLAUDE_PLUGIN_OPTION_TIER_HYDROGEN:-Gemini Hydrogen (High)}" ;;
+    argon)         echo "${CLAUDE_PLUGIN_OPTION_TIER_ARGON:-Gemini Argon (High)}" ;;
     flash-38)      echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_38:-Gemini 3.8 Flash (High)}" ;;
-    *) die "unknown tier '$1' (use flash | flash-lo | lite | pro | neon | carbon | argon | flash-38)" ;;
+    *) die "unknown tier '$1' (use flash | flash-lo | lite | pro | neon | carbon | helium | hydrogen | argon | flash-38)" ;;
   esac
 }
 
@@ -839,7 +841,7 @@ if [ -z "$MODEL" ]; then
     MODEL="$CLAUDE_PLUGIN_OPTION_DEFAULT_MODEL"
   else
     case "$TIER" in
-      flash|flash-lo|lite|pro|neon|carbon|argon|flash-38) ;;
+      flash|flash-lo|lite|pro|neon|carbon|helium|hydrogen|argon|flash-38) ;;
       *) echo "agy-delegate: invalid default tier '$TIER' (set CLAUDE_PLUGIN_OPTION_DEFAULT_TIER to flash|flash-lo|pro); using flash" >&2; TIER="flash" ;;
     esac
     MODEL="$(model_for_tier "$TIER")"
@@ -849,7 +851,7 @@ fi
 [ "$USAGE_TIER" = "lite" ] && USAGE_TIER="flash-lo"
 
 # Apply --effort: when $MODEL carries a parenthesized display-name effort suffix
-# (e.g. "Gemini 4 Hydrogen (High)"), rewrite the suffix directly (`agy` rejects --effort
+# (e.g. "Gemini Helium (High)"), rewrite the suffix directly (`agy` rejects --effort
 # on non-gateway display names); otherwise pass `--effort` through to `agy` (base slugs,
 # custom models, or gateway models).
 PASS_RAW_EFFORT=0
@@ -1044,27 +1046,35 @@ raw_fb_cands=()
 case "$USAGE_TIER" in
   pro)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_PRO:-}" ]; then
-      raw_fb_cands=("Gemini 4 Carbon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
+      raw_fb_cands=("Gemini 4 Neon (High)" "Gemini Carbon (High)" "Gemini 4 Carbon (High)" "Gemini Argon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini Helium (High)" "Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
     fi ;;
   neon)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_NEON:-}" ]; then
-      raw_fb_cands=("Gemini 4 Carbon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
+      raw_fb_cands=("Gemini 4 Neon (High)" "Gemini Carbon (High)" "Gemini 4 Carbon (High)" "Gemini Argon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini Helium (High)" "Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
     fi ;;
   carbon)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_CARBON:-}" ]; then
-      raw_fb_cands=("Gemini 4 Neon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
+      raw_fb_cands=("Gemini 4 Carbon (High)" "Gemini Neon (High)" "Gemini 4 Neon (High)" "Gemini Argon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini Helium (High)" "Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
     fi ;;
   flash)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-}" ]; then
-      raw_fb_cands=("Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash")
+      raw_fb_cands=("Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash")
+    fi ;;
+  helium)
+    if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_HELIUM:-}" ]; then
+      raw_fb_cands=("Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash")
     fi ;;
   flash-lo)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-}" ]; then
-      raw_fb_cands=("Gemini 3.8 Flash (Low)" "Gemini 3.5 Flash Lite" "Gemini 3.7 Flash (Low)" "Gemini 3.1 Flash Lite")
+      raw_fb_cands=("Gemini Hydrogen (Low)" "Gemini 4 Hydrogen (Low)" "Gemini 3.8 Flash (Low)" "Gemini 3.5 Flash Lite" "Gemini 3.7 Flash (Low)" "Gemini 3.1 Flash Lite")
+    fi ;;
+  hydrogen)
+    if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_HYDROGEN:-}" ]; then
+      raw_fb_cands=("Gemini 4 Hydrogen (High)" "Gemini Helium (High)" "Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash")
     fi ;;
   argon)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_ARGON:-}" ]; then
-      raw_fb_cands=("Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 3.8 Flash (High)")
+      raw_fb_cands=("Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 3.8 Flash (High)")
     fi ;;
   flash-38)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_38:-}" ]; then
