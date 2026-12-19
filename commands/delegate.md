@@ -9,7 +9,7 @@ following the `antigravity` skill's **Cost discipline** and **Verification gates
 Task: $ARGUMENTS
 
 Do this:
-1. Pick a tier (`flash` default = Gemini 4 Hydrogen High; `flash-lo` = Gemini 4 Hydrogen Low; `pro` = Gemini 4 Neon High, plus aliases `neon`/`carbon`/`argon`/`flash-38`; auto-falls-back on plans without Neon/Carbon/Hydrogen). If the task needs the repo,
+1. Pick a tier (`flash` default = Gemini Helium High; `flash-lo` = Gemini Helium Low; `pro` = Gemini Neon High, plus aliases `neon`/`carbon`/`helium`/`hydrogen`/`argon`/`flash-38`; auto-falls-back on plans or older agy versions without Neon/Carbon/Helium/Hydrogen). If the task needs the repo,
    add `--dir <repo-root>` (or `--dir .` inside the `antigravity-delegate` subagent, whose gate confines `-d`/`--dir`/`--add-dir` to `cwd`) so agy reads the real files (don't paste them into context).
    - **Read/analysis tasks**: pass `--read-only` (and `--allow-url` if reading web URLs) so `agy 1.5.7+` default `Auto` mode cannot edit files or run shell commands (`--read-only` / `--allow-url` conflicts with `--yolo`, `--settings`, and `--mode accept-edits|auto` — exit `1`).
    - **Workspace file-edit tasks** (no terminal needed): on `agy 1.5.7+`, `--mode accept-edits` auto-approves `write_file` inside `--dir` / `--add-dir` while denying every shell command (`run_command`) — so prompts using `--mode accept-edits` without `--yolo` must instruct `agy` to *edit files only and not run shell or test commands* (or use a `write_file(<dir>)` entry in `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`).
