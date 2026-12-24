@@ -34,9 +34,12 @@ def resolve(arg):
         sys.stderr.write(f"warning: {len(hits)} files match '{arg}'; using {hits[0]}\n")
     return hits[0] if hits else None
 
+FIELDS = ("input_tokens", "output_tokens",
+          "cache_creation_input_tokens", "cache_read_input_tokens")
+
 def measure(path):
-    ti = to = tcc = tcr = turns = 0
     tools = {}
+    replies = {}
     with open(path) as f:
       for line in f:
         try:
@@ -55,11 +58,14 @@ def measure(path):
         u = m.get("usage")
         if not u:
             continue
-        turns += 1
-        ti += u.get("input_tokens", 0)
-        to += u.get("output_tokens", 0)
-        tcc += u.get("cache_creation_input_tokens", 0)
-        tcr += u.get("cache_read_input_tokens", 0)
+        # One reply is written as one line per content block, each repeating its
+        # usage, and earlier lines can carry a partial output count: count every
+        # reply once, with the largest value of each field.
+        key = (m["id"], o.get("requestId")) if m.get("id") else len(replies)
+        best = replies.setdefault(key, [0] * len(FIELDS))
+        best[:] = [max(seen, u.get(f, 0)) for seen, f in zip(best, FIELDS)]
+    turns = len(replies)
+    ti, to, tcc, tcr = [sum(r[i] for r in replies.values()) for i in range(len(FIELDS))]
     return dict(turns=turns, input=ti, output=to, cache_create=tcc, cache_read=tcr,
                 total=ti + to + tcc + tcr, tools=tools)
 
