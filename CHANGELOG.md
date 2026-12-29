@@ -3,6 +3,10 @@
 All notable changes to **Antigravity for Claude Code**. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions are in `.claude-plugin/plugin.json`.
 
+## 0.32.4
+
+- **`measure-session` counts each Claude reply once.** A session transcript writes one line per content block of a reply, and each line repeats the reply's `message.usage`; `scripts/measure-session.py` added every line, so `turns`, the token totals, COST-WEIGHTED and est. USD came out too high (three times, for a reply of thinking + text + one tool call). Usage is now keyed by `message.id` + `requestId`, keeping the largest value of each field because earlier lines can carry a partial `output_tokens`; lines without an id are counted as before, and tool calls are unchanged. Figures recorded with the earlier script are not comparable with new runs.
+
 ## 0.32.3
 
 - **Prevent Git Bash / MSYS2 path conversion on slash-command `agy -p /...` probes (#131).** On native Windows Git Bash / MSYS2, leading-`/` arguments passed to native `agy.exe` were rewritten into Windows paths under `C:/Program Files/Git/...` (turning `-p /model` into `C:/Program Files/Git/model` and `-p /permissions` into `C:/Program Files/Git/permissions`), causing `agy-doctor` to falsely warn `--model does NOT take effect` and breaking `agy-handoff`'s `--new-project` registration probe. Scopes `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'` cleanly inside the subshell calls for `scripts/doctor.sh` (`-p /model` and `-p /permissions`, inherited across `timeout`/`gtimeout` in `agy_guard` without leaking to the parent shell or other probes) and `scripts/agy-handoff.sh` (`agy --new-project --output-format json -p /model`), while leaving `scripts/agy-delegate.sh`'s main `agy` invocation untouched so POSIX path conversion on `--add-dir` / `--json-schema` / `--settings` continues to work on Git Bash. Verified via offline stubs on Ubuntu and macOS `/bin/bash 3.2` in CI (native Windows Git Bash runtime itself was not live-tested here; stub tests verify `MSYS_NO_PATHCONV=1`, `MSYS2_ARG_CONV_EXCL=*`, literal `/model` and `/permissions` delivery, and non-leakage). Thanks to `@FIFER-Mods` for reporting #131!

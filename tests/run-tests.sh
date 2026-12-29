@@ -2296,6 +2296,20 @@ check "measure: cost-weighted" 0 "$rc" "COST-WEIGHTED  87" "$out"
 check "measure: turns" 0 "$rc" "turns          2" "$out"
 check "measure: tool count" 0 "$rc" "'Bash': 1" "$out"
 
+# One reply spans one line per content block; earlier lines carry a partial output count.
+cat > "$SESS" <<'JSONL'
+{"requestId":"req_1","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":8,"cache_creation_input_tokens":2000,"cache_read_input_tokens":30000},"content":[{"type":"thinking"}]}}
+{"requestId":"req_1","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":8,"cache_creation_input_tokens":2000,"cache_read_input_tokens":30000},"content":[{"type":"tool_use","name":"Bash"}]}}
+{"requestId":"req_1","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":500,"cache_creation_input_tokens":2000,"cache_read_input_tokens":30000},"content":[{"type":"tool_use","name":"Read"}]}}
+{"message":{"id":"msg_2","usage":{"output_tokens":1}}}
+{"message":{"id":"msg_2","usage":{"output_tokens":1}}}
+JSONL
+out=$(python3 "$MEASURE" "$SESS" "T" 2>/dev/null); rc=$?
+check "measure: a reply split over lines counts once" 0 "$rc" "turns          2" "$out"
+check "measure: a split reply keeps its final output count" 0 "$rc" "output         501 " "$out"
+check "measure: split reply total tokens" 0 "$rc" "TOTAL tokens   32,511" "$out"
+check "measure: every tool call of a split reply counts" 0 "$rc" "tool calls     2" "$out"
+
 out=$(python3 "$MEASURE" /no/such/file 2>/dev/null); rc=$?
 check "measure: missing file -> exit 1" 1 "$rc"
 
