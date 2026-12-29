@@ -453,19 +453,23 @@ check "agy timeout -> exit 12 + signal" 12 "$rc" "TIMEOUT" "$out"
 out=$(STUB_MODE=badmodel "$DELEGATE" "hi" 2>&1); rc=$?
 check "agy bad --model -> exit 14 + signal" 14 "$rc" "MODEL_UNAVAILABLE" "$out"
 
-# #104 + Neon default: unremapped --tier pro falls back from Gemini 4 Neon (High) to
-# Gemini 4 Carbon (High), Gemini 4 Argon (High), Gemini 3.1 Pro, then Gemini 3.1 Pro (High);
+# #104 + agy 1.6 Neon default: unremapped --tier pro falls back from Gemini Neon (High) to
+# Gemini 4 Neon (High), Gemini Carbon (High), Gemini 4 Carbon (High), Gemini Argon (High),
+# Gemini 4 Argon (High), Gemini 3.1 Pro, then Gemini 3.1 Pro (High);
 # explicit tier_pro remap does NOT fall back.
 out=$(STUB_MODE=args STUB_REJECT_MODEL="$DEF_PRO" "$DELEGATE" --tier pro "hi" 2>&1); rc=$?
-check "pro tier falls back to Gemini 4 Carbon (High) when Neon is unavailable" 0 "$rc" "--model Gemini 4 Carbon (High)" "$out"
-check "pro tier fallback emits stderr notice (#104)" 0 "$rc" "pro fell back to Gemini 4 Carbon (High)" "$out"
-out_fb_argon=$(STUB_MODE=args STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Carbon (High)" "$DELEGATE" --tier pro "hi" 2>&1); rc_fb_argon=$?
-check "pro tier falls back to Gemini 4 Argon (High) when Neon and Carbon are unavailable" 0 "$rc_fb_argon" "--model Gemini 4 Argon (High)" "$out_fb_argon"
-out_fb1=$(STUB_MODE=args STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Carbon (High)|Gemini 4 Argon (High)" "$DELEGATE" --tier pro "hi" 2>&1); rc_fb1=$?
+check "pro tier falls back to Gemini 4 Neon (High) on legacy agy when Gemini Neon (High) is unavailable" 0 "$rc" "--model Gemini 4 Neon (High)" "$out"
+check "pro tier legacy fallback emits stderr notice" 0 "$rc" "pro fell back to Gemini 4 Neon (High)" "$out"
+out_fb_carbon=$(STUB_MODE=args STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)" "$DELEGATE" --tier pro "hi" 2>&1); rc_fb_carbon=$?
+check "pro tier falls back to Gemini Carbon (High) when Neon is unavailable" 0 "$rc_fb_carbon" "--model Gemini Carbon (High)" "$out_fb_carbon"
+check "pro tier fallback emits stderr notice (#104)" 0 "$rc_fb_carbon" "pro fell back to Gemini Carbon (High)" "$out_fb_carbon"
+out_fb_argon=$(STUB_MODE=args STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)|Gemini Carbon (High)|Gemini 4 Carbon (High)" "$DELEGATE" --tier pro "hi" 2>&1); rc_fb_argon=$?
+check "pro tier falls back to Gemini Argon (High) when Neon and Carbon are unavailable" 0 "$rc_fb_argon" "--model Gemini Argon (High)" "$out_fb_argon"
+out_fb1=$(STUB_MODE=args STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)|Gemini Carbon (High)|Gemini 4 Carbon (High)|Gemini Argon (High)|Gemini 4 Argon (High)" "$DELEGATE" --tier pro "hi" 2>&1); rc_fb1=$?
 check "pro tier falls back to Gemini 3.1 Pro when Neon, Carbon, and Argon are unavailable (#104)" 0 "$rc_fb1" "--model Gemini 3.1 Pro" "$out_fb1"
-out_fb2=$(STUB_MODE=args STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Carbon (High)|Gemini 4 Argon (High)|Gemini 3.1 Pro" "$DELEGATE" --tier pro "hi" 2>&1); rc_fb2=$?
+out_fb2=$(STUB_MODE=args STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)|Gemini Carbon (High)|Gemini 4 Carbon (High)|Gemini Argon (High)|Gemini 4 Argon (High)|Gemini 3.1 Pro" "$DELEGATE" --tier pro "hi" 2>&1); rc_fb2=$?
 check "pro tier falls back to Gemini 3.1 Pro (High) when Neon, Carbon, Argon, and 3.1 Pro are unavailable (#104)" 0 "$rc_fb2" "--model Gemini 3.1 Pro (High)" "$out_fb2"
-err_fb=$(STUB_JSON_CAPABLE=1 STUB_MODE=json_ok STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Carbon (High)|Gemini 4 Argon (High)" "$DELEGATE" --tier pro "hi" 2>&1 >/dev/null); rc_fb=$?
+err_fb=$(STUB_JSON_CAPABLE=1 STUB_MODE=json_ok STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)|Gemini Carbon (High)|Gemini 4 Carbon (High)|Gemini Argon (High)|Gemini 4 Argon (High)" "$DELEGATE" --tier pro "hi" 2>&1 >/dev/null); rc_fb=$?
 check "pro tier fallback records Gemini 3.1 Pro in AGY_USAGE (#104)" 0 "$rc_fb" '"model": "Gemini 3.1 Pro"' "$err_fb"
 out_remap_fb=$(STUB_MODE=args STUB_REJECT_MODEL="Custom Pro" CLAUDE_PLUGIN_OPTION_TIER_PRO="Custom Pro" "$DELEGATE" --tier pro "hi" 2>&1); rc_remap_fb=$?
 check "explicit tier_pro remap does not fall back to Gemini 3.1 Pro (#104)" 14 "$rc_remap_fb" "MODEL_UNAVAILABLE" "$out_remap_fb"
@@ -2218,11 +2222,13 @@ m = re.search(r'flash\)\s*echo "\$\{CLAUDE_PLUGIN_OPTION_TIER_FLASH:-([^}]*)\}"'
 if not m:
     print("flash tier default not found (model_for_tier pattern changed?)"); raise SystemExit
 default = m.group(1)
-# Derive the key from the default rather than enumerating versions. Support Gemini 4
-# element codenames (Hydrogen / Neon / Carbon / Argon) alongside numeric Flash versions.
+# Derive the key from the default rather than enumerating versions. Support Gemini
+# element codenames (Hydrogen / Helium / Neon / Carbon / Argon) alongside numeric Flash versions.
 dl = default.lower()
 if "hydrogen" in dl:
     key = "gemini_hydrogen"
+elif "helium" in dl:
+    key = "gemini_helium"
 elif "neon" in dl:
     key = "gemini_neon"
 elif "carbon" in dl:
@@ -2257,15 +2263,15 @@ cc_neon=$(STUB_MODE=text "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/
 check "agy-cost-compare --tier pro uses gemini_neon (out 15.00) by default" 0 "$?" "15.00" "$cc_neon"
 cc_neon_alias=$(STUB_MODE=text "$ROOT/scripts/agy-cost-compare.sh" --tier neon "hi" 2>/dev/null)
 check "agy-cost-compare --tier neon uses gemini_neon (out 15.00)" 0 "$?" "15.00" "$cc_neon_alias"
-cc_carbon_fb=$(AGY_PRICING_DATE=2026-11-24 STUB_MODE=text STUB_REJECT_MODEL="$DEF_PRO" "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/dev/null)
+cc_carbon_fb=$(AGY_PRICING_DATE=2026-11-24 STUB_MODE=text STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)" "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/dev/null)
 check "agy-cost-compare --tier pro uses gemini_carbon intro (out 10.00) on 2026-11-24 after fallback from Neon to Carbon" 0 "$?" "10.00" "$cc_carbon_fb"
 cc_pro31=$(STUB_MODE=text CLAUDE_PLUGIN_OPTION_TIER_PRO="Gemini 3.1 Pro" "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/dev/null)
 check "agy-cost-compare --tier pro uses gemini_pro (out 12.00) when remapped to 3.1 Pro" 0 "$?" "12.00" "$cc_pro31"
 cc_pro31_pc=$(STUB_MODE=text CLAUDE_CONFIG_DIR="$PCDIR" "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/dev/null)
 check "agy-cost-compare --tier pro reads tier_pro from settings.json pluginConfigs (#101)" 0 "$?" "12.00" "$cc_pro31_pc"
-cc_pro31_fb=$(STUB_MODE=text STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Carbon (High)|Gemini 4 Argon (High)" "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/dev/null)
+cc_pro31_fb=$(STUB_MODE=text STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)|Gemini Carbon (High)|Gemini 4 Carbon (High)|Gemini Argon (High)|Gemini 4 Argon (High)" "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/dev/null)
 check "agy-cost-compare --tier pro uses gemini_pro (out 12.00) after runtime fallback to 3.1 Pro (#104)" 0 "$?" "12.00" "$cc_pro31_fb"
-cc_fl38_fb=$(AGY_PRICING_DATE=2026-11-24 STUB_MODE=text STUB_REJECT_MODEL="$DEF_FLASH" "$ROOT/scripts/agy-cost-compare.sh" --tier flash "hi" 2>/dev/null)
+cc_fl38_fb=$(AGY_PRICING_DATE=2026-11-24 STUB_MODE=text STUB_REJECT_MODEL="$DEF_FLASH|Gemini 4 Hydrogen (High)|Gemini Helium (High)" "$ROOT/scripts/agy-cost-compare.sh" --tier flash "hi" 2>/dev/null)
 check "agy-cost-compare --tier flash switches from Hydrogen (out 7.50) to 3.8 Flash promo (out 3.75) on 2026-11-24 after fallback" 0 "$?" "3.75" "$cc_fl38_fb"
 cc_u_exact=$(STUB_JSON_CAPABLE=1 STUB_MODE=json_usage_big "$ROOT/scripts/agy-cost-compare.sh" --tier flash "hi" 2>/dev/null)
 check "agy-cost-compare prices exact AGY_USAGE tokens + additive cache_read ($0.3375)" 0 "$?" '$0.3375' "$cc_u_exact"
@@ -3007,20 +3013,20 @@ echo "== v0.31.0 Gemini 4 tiers, 2-layer fallback cache, effort, scoped settings
 
 # 1. Tier aliases + --effort suffix rewriting / raw flag forwarding
 out=$(STUB_MODE=args "$DELEGATE" --tier lite "hi" 2>/dev/null); rc=$?
-check "lite tier alias -> Gemini 4 Hydrogen (Low)" 0 "$rc" "--model Gemini 4 Hydrogen (Low)" "$out"
+check "lite tier alias -> Gemini Hydrogen (Low)" 0 "$rc" "--model Gemini Hydrogen (Low)" "$out"
 out=$(STUB_MODE=args "$DELEGATE" --tier neon "hi" 2>/dev/null); rc=$?
-check "neon tier alias -> Gemini 4 Neon (High)" 0 "$rc" "--model Gemini 4 Neon (High)" "$out"
+check "neon tier alias -> Gemini Neon (High)" 0 "$rc" "--model Gemini Neon (High)" "$out"
 out=$(STUB_MODE=args "$DELEGATE" --tier neon --effort xhigh "hi" 2>/dev/null); rc=$?
-check "--tier neon --effort xhigh rewrites display suffix to (XHigh)" 0 "$rc" "--model Gemini 4 Neon (XHigh)" "$out"
+check "--tier neon --effort xhigh rewrites display suffix to (XHigh)" 0 "$rc" "--model Gemini Neon (XHigh)" "$out"
 out=$(STUB_MODE=args "$DELEGATE" --tier carbon "hi" 2>/dev/null); rc=$?
-check "carbon tier alias -> Gemini 4 Carbon (High)" 0 "$rc" "--model Gemini 4 Carbon (High)" "$out"
+check "carbon tier alias -> Gemini Carbon (High)" 0 "$rc" "--model Gemini Carbon (High)" "$out"
 out=$(STUB_MODE=args "$DELEGATE" --tier argon "hi" 2>/dev/null); rc=$?
-check "argon tier alias -> Gemini 4 Argon (High)" 0 "$rc" "--model Gemini 4 Argon (High)" "$out"
+check "argon tier alias -> Gemini Argon (High)" 0 "$rc" "--model Gemini Argon (High)" "$out"
 out=$(STUB_MODE=args "$DELEGATE" --tier flash-38 "hi" 2>/dev/null); rc=$?
 check "flash-38 tier alias -> Gemini 3.8 Flash (High)" 0 "$rc" "--model Gemini 3.8 Flash (High)" "$out"
 
 out=$(STUB_MODE=args "$DELEGATE" --tier flash --effort xhigh "hi" 2>/dev/null); rc=$?
-check "--tier flash --effort xhigh rewrites display suffix to (XHigh)" 0 "$rc" "--model Gemini 4 Hydrogen (XHigh)" "$out"
+check "--tier flash --effort xhigh rewrites display suffix to (XHigh)" 0 "$rc" "--model Gemini Hydrogen (XHigh)" "$out"
 if has '--effort' "$out"; then
   echo "FAIL: --effort flag passed alongside parenthesized display-name suffix"; FAIL=$((FAIL+1));
 else echo "ok: --effort rewrites parenthesized suffix without forwarding raw --effort"; PASS=$((PASS+1)); fi
@@ -3031,18 +3037,18 @@ check "effortless slug --model gemini-4-hydrogen --effort xhigh forwards --effor
 out=$(STUB_MODE=args "$DELEGATE" --tier flash --effort bogus "hi" 2>&1); rc=$?
 check "invalid --effort bogus -> exit 1" 1 "$rc" "invalid --effort" "$out"
 
-# Effort fallback adaptation: Hydrogen (XHigh) unavailable -> 3.8 Flash adapts (XHigh) to (High)
-out=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini 4 Hydrogen (XHigh)" "$DELEGATE" --tier flash --effort xhigh "hi" 2>/dev/null); rc=$?
+# Effort fallback adaptation: when Hydrogen and Helium are all unavailable -> 3.8 Flash adapts (XHigh) to (High)
+out=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini Hydrogen (XHigh)|Gemini Hydrogen (Extra High)|Gemini 4 Hydrogen (XHigh)|Gemini 4 Hydrogen (Extra High)|Gemini Hydrogen (High)|Gemini 4 Hydrogen (High)|Gemini Helium (XHigh)|Gemini Helium (Extra High)|Gemini Helium (High)" "$DELEGATE" --tier flash --effort xhigh "hi" 2>/dev/null); rc=$?
 check "--tier flash --effort xhigh adapts fallback to Gemini 3.8 Flash (High)" 0 "$rc" "--model Gemini 3.8 Flash (High)" "$out"
 
 # 2. Layer 1: `Available models:` 1-hop Cold-Miss Jump (skips intermediate unavailable fallbacks)
 L1_CNT="$TMP/l1-count"; rm -f "$L1_CNT"
 out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$L1_CNT" \
-      STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Carbon (High)|Gemini 4 Argon (High)|Gemini 3.1 Pro|Gemini 3.1 Pro (High)|Gemini 3.1 Pro (Low)|Gemini 4 Hydrogen (High)" \
+      STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)|Gemini Carbon (High)|Gemini 4 Carbon (High)|Gemini Argon (High)|Gemini 4 Argon (High)|Gemini 3.1 Pro|Gemini 3.1 Pro (High)|Gemini 3.1 Pro (Low)|Gemini Hydrogen (High)|Gemini 4 Hydrogen (High)|Gemini Helium (High)" \
       STUB_AVAIL_MODELS="  gemini-3.8-flash-high           Gemini 3.8 Flash (High)\n  gemini-3.5-flash-lite           Gemini 3.5 Flash Lite" \
       "$DELEGATE" --tier pro "hi" 2>&1); rc=$?
 check "Layer 1: Available models jumps straight from Neon to Gemini 3.8 Flash (High)" 0 "$rc" "--model Gemini 3.8 Flash (High)" "$out"
-check "Layer 1: 1-hop jump makes exactly 2 agy calls (skips 6 intermediate fallbacks)" 0 0 "2" "$(cat "$L1_CNT" 2>/dev/null)"
+check "Layer 1: 1-hop jump makes exactly 2 agy calls (skips 11 intermediate fallbacks)" 0 0 "2" "$(cat "$L1_CNT" 2>/dev/null)"
 
 L1_NOMATCH="$TMP/l1-nomatch"; rm -f "$L1_NOMATCH"
 out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$L1_NOMATCH" \
@@ -3086,9 +3092,9 @@ check "Layer 2: mtime-only rewrite still made 1 agy call (no 50% miss oscillatio
 # TTL=0 invalidates warm entry
 rm -f "$L2_CNT"
 out=$(HOME="$THOME" AGY_TIER_CACHE=on AGY_TIER_CACHE_TTL=0 AGY_TIER_CACHE_DIR="$TCACHE" STUB_MODE=args STUB_CALL_COUNT_FILE="$L2_CNT" \
-      STUB_REJECT_MODEL="$DEF_PRO" STUB_AVAIL_MODELS="  gemini-4-argon-high             Gemini 4 Argon (High)" \
+      STUB_REJECT_MODEL="$DEF_PRO" STUB_AVAIL_MODELS="  gemini-4-argon-high             Gemini Argon (High)" \
       "$DELEGATE" --tier pro "hi" 2>/dev/null); rc=$?
-check "Layer 2: AGY_TIER_CACHE_TTL=0 invalidates stale cache and re-resolves Argon" 0 "$rc" "--model Gemini 4 Argon (High)" "$out"
+check "Layer 2: AGY_TIER_CACHE_TTL=0 invalidates stale cache and re-resolves Argon" 0 "$rc" "--model Gemini Argon (High)" "$out"
 check "Layer 2: expired TTL re-probed (2 agy calls)" 0 0 "2" "$(cat "$L2_CNT" 2>/dev/null)"
 
 # Changing onboarding.json CONTENT (e.g. account/plan switch) invalidates fingerprint
@@ -3314,27 +3320,29 @@ else echo "FAIL: single-column /model mismatch was accepted: $probe_single_bad";
 echo "== v0.31.2 Gemini 4 Neon (#122) & Issue #123 (CLI_FLAG_ERROR, timeout, write default, denied_actions) =="
 
 # 1. PR #122 polish: Neon --effort max -> (XHigh), pro --effort xhigh -> Carbon (High) fallback cap,
-#    --tier carbon -> Neon fallback, and userConfig schema checks (tier_neon, tier_carbon, timeout="")
+#    --tier carbon -> Neon fallback, and userConfig schema checks (tier_neon, tier_carbon, tier_helium, tier_hydrogen, timeout="")
 out_nmax=$(STUB_MODE=args "$DELEGATE" --tier pro --effort max "hi" 2>/dev/null); rc_nmax=$?
-check "pro --effort max caps display suffix to Gemini 4 Neon (XHigh)" 0 "$rc_nmax" "--model Gemini 4 Neon (XHigh)" "$out_nmax"
-out_nx_fb=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini 4 Neon (XHigh)" "$DELEGATE" --tier pro --effort xhigh "hi" 2>/dev/null); rc_nx_fb=$?
-check "pro --effort xhigh adapts Neon->Carbon fallback from (XHigh) to Gemini 4 Carbon (High)" 0 "$rc_nx_fb" "--model Gemini 4 Carbon (High)" "$out_nx_fb"
-out_cb_fb=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini 4 Carbon (High)" "$DELEGATE" --tier carbon "hi" 2>&1); rc_cb_fb=$?
-check "--tier carbon falls back to Gemini 4 Neon (High) when Carbon is unavailable" 0 "$rc_cb_fb" "--model Gemini 4 Neon (High)" "$out_cb_fb"
+check "pro --effort max caps display suffix to Gemini Neon (XHigh)" 0 "$rc_nmax" "--model Gemini Neon (XHigh)" "$out_nmax"
+out_nx_fb=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini Neon (XHigh)|Gemini Neon (Extra High)|Gemini 4 Neon (XHigh)|Gemini 4 Neon (Extra High)|Gemini Neon (High)|Gemini 4 Neon (High)" "$DELEGATE" --tier pro --effort xhigh "hi" 2>/dev/null); rc_nx_fb=$?
+check "pro --effort xhigh adapts Neon->Carbon fallback from (XHigh) to Gemini Carbon (High)" 0 "$rc_nx_fb" "--model Gemini Carbon (High)" "$out_nx_fb"
+out_cb_fb=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini Carbon (High)|Gemini 4 Carbon (High)" "$DELEGATE" --tier carbon "hi" 2>&1); rc_cb_fb=$?
+check "--tier carbon falls back to Gemini Neon (High) when Carbon is unavailable" 0 "$rc_cb_fb" "--model Gemini Neon (High)" "$out_cb_fb"
 out_cb_remap=$(STUB_MODE=args CLAUDE_PLUGIN_OPTION_TIER_CARBON="Gemini 3.1 Pro" "$DELEGATE" --tier carbon "hi" 2>/dev/null); rc_cb_remap=$?
 check "CLAUDE_PLUGIN_OPTION_TIER_CARBON remaps --tier carbon" 0 "$rc_cb_remap" "--model Gemini 3.1 Pro" "$out_cb_remap"
 pjson_chk=$(ROOT="$ROOT" python3 - <<'PY'
 import json, os
 pj = json.load(open(os.path.join(os.environ["ROOT"], ".claude-plugin", "plugin.json")))
 uc = pj["userConfig"]
-assert pj["version"] == "0.32.3", pj["version"]
+assert pj["version"] == "0.32.4", pj["version"]
 assert uc["timeout"]["default"] == "", uc["timeout"]["default"]
 assert uc["tier_neon"]["default"] == "", uc["tier_neon"]["default"]
 assert uc["tier_carbon"]["default"] == "", uc["tier_carbon"]["default"]
+assert uc["tier_helium"]["default"] == "", uc["tier_helium"]["default"]
+assert uc["tier_hydrogen"]["default"] == "", uc["tier_hydrogen"]["default"]
 print("OK")
 PY
 )
-check "plugin.json 0.32.3 has empty default for timeout, tier_neon, and tier_carbon" 0 "$?" "OK" "$pjson_chk"
+check "plugin.json 0.32.4 has empty default for timeout, tier_neon, tier_carbon, tier_helium, and tier_hydrogen" 0 "$?" "OK" "$pjson_chk"
 
 # 2. Issue #123 Item 1: CLI flag / option errors -> exit 16 CLI_FLAG_ERROR (never exit 15 or 12)
 fl1_out=$(STUB_MODE=flag_undef_singular "$DELEGATE" "hi" 2>&1); fl1_rc=$?
@@ -3628,7 +3636,7 @@ cc_cb_dec=$(AGY_PRICING_DATE=2026-12-01 STUB_MODE=text "$ROOT/scripts/agy-cost-c
 check "agy-cost-compare --tier carbon switches to standard 20.00 on 2026-12-01" 0 "$?" "20.00" "$cc_cb_dec"
 cc_ar_dec=$(AGY_PRICING_DATE=2026-12-01 STUB_MODE=text "$ROOT/scripts/agy-cost-compare.sh" --tier argon "hi" 2>/dev/null)
 check "agy-cost-compare --tier argon switches to standard 20.00 on 2026-12-01" 0 "$?" "20.00" "$cc_ar_dec"
-cc_fb_dec=$(AGY_PRICING_DATE=2026-12-01 STUB_MODE=text STUB_REJECT_MODEL="$DEF_PRO" "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/dev/null)
+cc_fb_dec=$(AGY_PRICING_DATE=2026-12-01 STUB_MODE=text STUB_REJECT_MODEL="$DEF_PRO|Gemini 4 Neon (High)" "$ROOT/scripts/agy-cost-compare.sh" --tier pro "hi" 2>/dev/null)
 check "agy-cost-compare --tier pro Neon->Carbon fallback prices at 20.00 on 2026-12-01" 0 "$?" "20.00" "$cc_fb_dec"
 cc_f38_dec=$(AGY_PRICING_DATE=2026-12-01 STUB_MODE=text "$ROOT/scripts/agy-cost-compare.sh" --tier flash-38 "hi" 2>/dev/null)
 check "agy-cost-compare --tier flash-38 keeps promo 3.75 on 2026-12-01" 0 "$?" "3.75" "$cc_f38_dec"
@@ -4607,7 +4615,7 @@ for _b in agy-delegate agy-handoff agy-job agy-media agy-trace cloud-debug; do
   check "bin/$_b via absolute symlink runs --help (rc=0, not 126/127) (#133)" 0 "$_src" "Usage:" "$_so"
 done
 _so="$("$SYM_ABS/agy-doctor" 2>&1)"; _src=$?
-check "bin/agy-doctor via absolute symlink reaches scripts/doctor.sh and finds plugin.json (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+check "bin/agy-doctor via absolute symlink reaches scripts/doctor.sh and finds plugin.json (#133)" 0 "$_src" "plugin: v0.32.4" "$_so"
 _so="$("$SYM_ABS/agy-migrate" --help 2>&1)"; _src=$?
 check "bin/agy-migrate via absolute symlink runs --help (#133)" 0 "$_src" "agy-migrate" "$_so"
 _so="$("$SYM_ABS/agy-cost-compare" 2>&1)"; _src=$?
@@ -4632,7 +4640,7 @@ ln -s "$REL_TO_BIN/agy-doctor" "$SYM_REL/agy-doctor"
 _so="$("$SYM_REL/agy-delegate" --help 2>&1)"; _src=$?
 check "bin/agy-delegate via relative symlink succeeds (#133)" 0 "$_src" "Usage:" "$_so"
 _so="$("$SYM_REL/agy-doctor" 2>&1)"; _src=$?
-check "bin/agy-doctor via relative symlink succeeds (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+check "bin/agy-doctor via relative symlink succeeds (#133)" 0 "$_src" "plugin: v0.32.4" "$_so"
 
 # 3. Multi-hop chained symlinks (3 hops mixing relative & absolute targets) + CDPATH resilience
 ln -s "$ROOT/bin/agy-delegate" "$SYM_HOP1/link1"
@@ -4646,7 +4654,7 @@ ln -s "$ROOT/bin" "$SYM_PDIR"
 _so="$("$SYM_PDIR/agy-delegate" --help 2>&1)"; _src=$?
 check "bin/agy-delegate via symlinked parent dir succeeds (#133)" 0 "$_src" "Usage:" "$_so"
 _so="$("$SYM_PDIR/agy-doctor" 2>&1)"; _src=$?
-check "bin/agy-doctor via symlinked parent dir finds plugin root (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+check "bin/agy-doctor via symlinked parent dir finds plugin root (#133)" 0 "$_src" "plugin: v0.32.4" "$_so"
 
 # 5. Directory path containing spaces (both direct symlink and chained relative symlink)
 mkdir -p "$SYM_BASE/mid with spaces"
@@ -4658,7 +4666,7 @@ ln -s "$ROOT/bin/agy-migrate" "$SYM_SPACE/agy-migrate"
 _so="$("$SYM_SPACE/agy-delegate" --help 2>&1)"; _src=$?
 check "bin/agy-delegate via chained symlink in directory with spaces succeeds (#133)" 0 "$_src" "Usage:" "$_so"
 _so="$("$SYM_SPACE/agy-doctor" 2>&1)"; _src=$?
-check "bin/agy-doctor via symlink in directory with spaces succeeds (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+check "bin/agy-doctor via symlink in directory with spaces succeeds (#133)" 0 "$_src" "plugin: v0.32.4" "$_so"
 _so="$("$SYM_SPACE/agy-handoff" --help 2>&1)"; _src=$?
 check "bin/agy-handoff via symlink in directory with spaces succeeds (#133)" 0 "$_src" "Usage:" "$_so"
 _so="$("$SYM_SPACE/agy-migrate" --help 2>&1)"; _src=$?
@@ -4679,7 +4687,7 @@ ln -s "$ROOT/hooks/inject-policy.sh" "$SYM_DIRECT/inject-policy.sh"
 _so="$(STUB_MODE=text "$SYM_DIRECT/agy-delegate.sh" "hello via symlink" 2>/dev/null)"; _src=$?
 check "direct symlink to scripts/agy-delegate.sh sources lib/ and runs (#133)" 0 "$_src" "STUB_OK" "$_so"
 _so="$("$SYM_DIRECT/doctor.sh" 2>&1)"; _src=$?
-check "direct symlink to scripts/doctor.sh sources lib/ and finds plugin.json (#133)" 0 "$_src" "plugin: v0.32.3" "$_so"
+check "direct symlink to scripts/doctor.sh sources lib/ and finds plugin.json (#133)" 0 "$_src" "plugin: v0.32.4" "$_so"
 _so="$("$SYM_DIRECT/agy-handoff.sh" --help 2>&1)"; _src=$?
 check "direct symlink to scripts/agy-handoff.sh resolves SELF for usage() (#133)" 0 "$_src" "Usage:" "$_so"
 SYM_HO_REG="$SYM_BASE/ho-bg-reg"; mkdir -p "$SYM_HO_REG" "$SYM_BASE/ho-repo"
@@ -4702,6 +4710,135 @@ _so="$("$SYM_DIRECT/inject-policy.sh" 2>&1)"; _src=$?
 check "direct symlink to hooks/inject-policy.sh reads policy-context.json (#133)" 0 "$_src" "additionalContext" "$_so"
 _so="$( { HOME="$AH_CONS" AGY_BLOCK_CONSUMER_OAUTH=1 "$SYM_DIRECT/check-agy.sh" >/dev/null; } 2>&1 )"; _src=$?
 check "direct symlink to hooks/check-agy.sh resolves auth-check.sh and exits 0 (#133)" 0 "$_src" "Consumer OAuth detected" "$_so"
+
+echo ""
+echo "== v0.32.4 agy 1.6 display names, (Extra High)/(XHigh) effort, and Gemini Helium (#136, #138) =="
+
+out=$(STUB_MODE=args "$DELEGATE" --tier flash "hi" 2>/dev/null); rc=$?
+check "--tier flash stays on Gemini Hydrogen (High)" 0 "$rc" "--model Gemini Hydrogen (High)" "$out"
+out=$(STUB_MODE=args "$DELEGATE" --tier flash-lo "hi" 2>/dev/null); rc=$?
+check "--tier flash-lo stays on Gemini Hydrogen (Low)" 0 "$rc" "--model Gemini Hydrogen (Low)" "$out"
+out=$(STUB_MODE=args "$DELEGATE" --tier helium "hi" 2>/dev/null); rc=$?
+check "--tier helium -> Gemini Helium (High)" 0 "$rc" "--model Gemini Helium (High)" "$out"
+out=$(STUB_MODE=args "$DELEGATE" --tier hydrogen "hi" 2>/dev/null); rc=$?
+check "--tier hydrogen -> Gemini Hydrogen (High)" 0 "$rc" "--model Gemini Hydrogen (High)" "$out"
+out=$(STUB_MODE=args "$DELEGATE" --tier helium --effort max "hi" 2>/dev/null); rc=$?
+check "--tier helium --effort max caps display suffix to Gemini Helium (XHigh)" 0 "$rc" "--model Gemini Helium (XHigh)" "$out"
+
+# rewrite_display_effort handles (Extra High) inputs
+out=$(STUB_MODE=args "$DELEGATE" --model "Gemini Helium (Extra High)" --effort low "hi" 2>/dev/null); rc=$?
+check "--model 'Gemini Helium (Extra High)' --effort low rewrites to (Low)" 0 "$rc" "--model Gemini Helium (Low)" "$out"
+if has '--effort' "$out"; then
+  echo "FAIL: raw --effort forwarded after rewriting (Extra High)"; FAIL=$((FAIL+1));
+else echo "ok: (Extra High) rewrite suppresses raw --effort"; PASS=$((PASS+1)); fi
+out=$(STUB_MODE=args "$DELEGATE" --model "Gemini Helium (Extra High)" --effort max "hi" 2>/dev/null); rc=$?
+check "--model 'Gemini Helium (Extra High)' --effort max preserves (Extra High)" 0 "$rc" "--model Gemini Helium (Extra High)" "$out"
+out=$(STUB_MODE=args "$DELEGATE" --model "Gemini Carbon (Extra High)" --effort xhigh "hi" 2>/dev/null); rc=$?
+check "--model 'Gemini Carbon (Extra High)' --effort xhigh caps to (High)" 0 "$rc" "--model Gemini Carbon (High)" "$out"
+
+# agy 1.6 1-column display-name-only `Available models:` (Vertex ADC catalog shape: Extra High, no Hydrogen XHigh)
+ADC16_AVAIL="  Gemini Carbon (High)\n  Gemini Helium (High)\n  Gemini Helium (Extra High)\n  Gemini Neon (High)\n  Gemini Neon (Extra High)\n  Gemini Hydrogen (High)\n  Gemini Hydrogen (Low)\n  Gemini 3.8 Flash (High)"
+V324_CNT="$TMP/v324-cnt"
+rm -f "$V324_CNT"
+out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" \
+      STUB_REJECT_MODEL="Gemini Neon (XHigh)" STUB_AVAIL_MODELS="$ADC16_AVAIL" \
+      "$DELEGATE" --tier pro --effort xhigh "hi" 2>&1); rc=$?
+check "pro --effort xhigh jumps in 1 hop to Gemini Neon (Extra High) on ADC catalog" 0 "$rc" "--model Gemini Neon (Extra High)" "$out"
+check "pro --effort xhigh on ADC catalog makes 2 agy calls" 0 0 "2" "$(cat "$V324_CNT" 2>/dev/null)"
+
+rm -f "$V324_CNT"
+out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" \
+      STUB_REJECT_MODEL="Gemini Helium (XHigh)" STUB_AVAIL_MODELS="$ADC16_AVAIL" \
+      "$DELEGATE" --tier helium --effort max "hi" 2>&1); rc=$?
+check "helium --effort max jumps in 1 hop to Gemini Helium (Extra High) on ADC catalog" 0 "$rc" "--model Gemini Helium (Extra High)" "$out"
+check "helium --effort max on ADC catalog makes 2 agy calls" 0 0 "2" "$(cat "$V324_CNT" 2>/dev/null)"
+
+rm -f "$V324_CNT"
+out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" \
+      STUB_REJECT_MODEL="Gemini Hydrogen (XHigh)" STUB_AVAIL_MODELS="$ADC16_AVAIL" \
+      "$DELEGATE" --tier flash --effort xhigh "hi" 2>&1); rc=$?
+check "flash --effort xhigh steps down to Gemini Hydrogen (High) when Hydrogen XHigh is absent" 0 "$rc" "--model Gemini Hydrogen (High)" "$out"
+check "flash --effort xhigh same-family step-down makes 2 agy calls" 0 0 "2" "$(cat "$V324_CNT" 2>/dev/null)"
+
+rm -f "$V324_CNT"
+out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" \
+      STUB_REJECT_MODEL="Gemini Hydrogen (XHigh)" STUB_AVAIL_MODELS="$ADC16_AVAIL" \
+      "$DELEGATE" --tier hydrogen --effort xhigh "hi" 2>&1); rc=$?
+check "hydrogen --effort xhigh steps down to Gemini Hydrogen (High) before Helium/3.8 Flash" 0 "$rc" "--model Gemini Hydrogen (High)" "$out"
+
+rm -f "$V324_CNT"
+out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" \
+      STUB_REJECT_MODEL="Gemini Neon (XHigh)" STUB_AVAIL_MODELS="  Gemini Neon (High)\n  Gemini Carbon (High)" \
+      "$DELEGATE" --tier pro --effort xhigh "hi" 2>&1); rc=$?
+check "pro --effort xhigh steps down to Gemini Neon (High) before Carbon when Neon XHigh/Extra High absent" 0 "$rc" "--model Gemini Neon (High)" "$out"
+
+rm -f "$V324_CNT"
+out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" \
+      STUB_REJECT_MODEL="Gemini Neon (XHigh)" STUB_AVAIL_MODELS="  Gemini Carbon (High)" \
+      "$DELEGATE" --tier pro --effort xhigh "hi" 2>&1); rc=$?
+check "pro --effort xhigh jumps to Gemini Carbon (High) when Neon is absent altogether" 0 "$rc" "--model Gemini Carbon (High)" "$out"
+
+# Consumer OAuth catalog shape ((XHigh) accepted directly on attempt #1)
+rm -f "$V324_CNT"
+out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" "$DELEGATE" --tier pro --effort xhigh "hi" 2>/dev/null); rc=$?
+check "pro --effort xhigh succeeds in 1 call on (XHigh) catalog" 0 "$rc" "--model Gemini Neon (XHigh)" "$out"
+check "pro --effort xhigh on (XHigh) catalog makes 1 agy call" 0 0 "1" "$(cat "$V324_CNT" 2>/dev/null)"
+
+# Explicit --model / remapped tier swaps ONLY the (XHigh)/(Extra High) label synonym and never writes cache or switches models
+V324_CACHE="$TMP/v324-cache"; rm -rf "$V324_CACHE" "$V324_CNT"
+out=$(AGY_TIER_CACHE=on AGY_TIER_CACHE_DIR="$V324_CACHE" STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" \
+      STUB_REJECT_MODEL="Gemini Helium (XHigh)" STUB_AVAIL_MODELS="$ADC16_AVAIL" \
+      "$DELEGATE" --model "Gemini Helium (High)" --effort xhigh "hi" 2>&1); rc=$?
+check "explicit --model --effort xhigh retries (Extra High) label synonym" 0 "$rc" "--model Gemini Helium (Extra High)" "$out"
+if [ -e "$V324_CACHE/tier-models-v1.tsv" ]; then
+  echo "FAIL: explicit --model label synonym retry wrote tier-models-v1.tsv"; FAIL=$((FAIL+1));
+else echo "ok: explicit --model label synonym retry does not touch tier cache"; PASS=$((PASS+1)); fi
+
+rm -f "$V324_CNT"
+out=$(STUB_MODE=args STUB_CALL_COUNT_FILE="$V324_CNT" \
+      STUB_REJECT_MODEL="Gemini Helium (XHigh)" STUB_AVAIL_MODELS="  Gemini Hydrogen (High)\n  Gemini 3.8 Flash (High)" \
+      "$DELEGATE" --model "Gemini Helium (High)" --effort xhigh "hi" 2>&1); rc=$?
+check "explicit --model --effort xhigh exits 14 without switching model when Helium absent" 14 "$rc" "MODEL_UNAVAILABLE" "$out"
+check "explicit --model --effort xhigh fails fast in 1 call when absent from Available models" 0 0 "1" "$(cat "$V324_CNT" 2>/dev/null)"
+
+# Legacy agy < 1.6 and Hydrogen <-> Helium fallbacks
+out=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini Hydrogen (High)" "$DELEGATE" --tier flash "hi" 2>&1); rc=$?
+check "--tier flash falls back to legacy Gemini 4 Hydrogen (High)" 0 "$rc" "--model Gemini 4 Hydrogen (High)" "$out"
+out=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini Hydrogen (High)|Gemini 4 Hydrogen (High)" "$DELEGATE" --tier flash "hi" 2>&1); rc=$?
+check "--tier flash falls back to Gemini Helium (High) when Hydrogen unavailable" 0 "$rc" "--model Gemini Helium (High)" "$out"
+out=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini Hydrogen (Low)|Gemini 4 Hydrogen (Low)" "$DELEGATE" --tier flash-lo "hi" 2>&1); rc=$?
+check "--tier flash-lo falls back to Gemini Helium (Low) when Hydrogen Low unavailable" 0 "$rc" "--model Gemini Helium (Low)" "$out"
+out=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini Helium (High)" "$DELEGATE" --tier helium "hi" 2>&1); rc=$?
+check "--tier helium falls back to Gemini Hydrogen (High)" 0 "$rc" "--model Gemini Hydrogen (High)" "$out"
+out=$(STUB_MODE=args STUB_REJECT_MODEL="Gemini Hydrogen (High)" "$DELEGATE" --tier hydrogen "hi" 2>&1); rc=$?
+check "--tier hydrogen falls back to legacy Gemini 4 Hydrogen (High)" 0 "$rc" "--model Gemini 4 Hydrogen (High)" "$out"
+out=$(STUB_MODE=args STUB_REJECT_MODEL="Custom Helium" CLAUDE_PLUGIN_OPTION_TIER_HELIUM="Custom Helium" "$DELEGATE" --tier helium "hi" 2>&1); rc=$?
+check "explicit tier_helium remap skips fallback on exit 14" 14 "$rc" "MODEL_UNAVAILABLE" "$out"
+out=$(STUB_MODE=args STUB_REJECT_MODEL="Custom Hydrogen" CLAUDE_PLUGIN_OPTION_TIER_HYDROGEN="Custom Hydrogen" "$DELEGATE" --tier hydrogen "hi" 2>&1); rc=$?
+check "explicit tier_hydrogen remap skips fallback on exit 14" 14 "$rc" "MODEL_UNAVAILABLE" "$out"
+
+# Dedicated gemini_helium entry in prices.json and agy-cost-compare routing
+cc_he_chk=$(ROOT="$ROOT" python3 - <<'PY'
+import json, os, re
+root = os.environ["ROOT"]
+pj = json.load(open(os.path.join(root, "prices.json")))
+assert "gemini_helium" in pj, "missing gemini_helium in prices.json"
+assert pj["gemini_helium"] == {"in": 1.5, "out": 7.5, "cached_in": 0.075}, pj["gemini_helium"]
+src = open(os.path.join(root, "scripts", "agy-cost-compare.sh")).read()
+assert '("helium" in s, "gemini_helium")' in src, "deck_for_model does not map helium -> gemini_helium"
+assert '"helium": "gemini_helium"' in src, "tier_map does not map helium -> gemini_helium"
+for tier in ("FLASH", "FLASH_LO", "PRO", "NEON", "CARBON", "HELIUM", "HYDROGEN", "ARGON"):
+    d_m = re.search(rf"CLAUDE_PLUGIN_OPTION_TIER_{tier}:-([^}}]*)", open(os.path.join(root, "scripts", "agy-delegate.sh")).read())
+    c_m = re.search(rf"CLAUDE_PLUGIN_OPTION_TIER_{tier}:-([^}}]*)", src)
+    assert d_m and c_m and d_m.group(1) == c_m.group(1), (tier, d_m, c_m)
+print("OK")
+PY
+)
+check "prices.json has dedicated gemini_helium and cost-compare routes/matches all tier defaults" 0 "$?" "OK" "$cc_he_chk"
+cc_he=$(STUB_MODE=text "$ROOT/scripts/agy-cost-compare.sh" --tier helium "hi" 2>/dev/null)
+check "agy-cost-compare --tier helium uses gemini_helium rate (out 7.50)" 0 "$?" "7.50" "$cc_he"
+cc_hy=$(STUB_MODE=text "$ROOT/scripts/agy-cost-compare.sh" --tier hydrogen "hi" 2>/dev/null)
+check "agy-cost-compare --tier hydrogen uses gemini_hydrogen rate (out 7.50)" 0 "$?" "7.50" "$cc_hy"
 
 echo ""
 if [ "$SKIP" -gt 0 ]; then

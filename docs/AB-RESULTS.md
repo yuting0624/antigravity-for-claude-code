@@ -8,6 +8,14 @@ COST-WEIGHTED = a model-agnostic $-proxy: `output×5 + input×1 + cache_write×1
 cache_read×0.1` (standard Claude multipliers). Claude-side tokens are exact (from session
 transcripts); agy/Gemini tokens are on the cheaper deck and priced separately.
 
+> **Accounting note (`v0.32.4`, #139):** The tables below were measured with the pre-`v0.32.4`
+> `scripts/measure-session.py`, which summed `message.usage` on every content-block JSONL
+> line rather than deduplicating per `(message.id, requestId)` reply. Because Claude Code
+> writes one line per content block (`thinking`, `text`, each `tool_use`) with repeated
+> usage, the raw `turns`, token totals, and `COST-WEIGHTED` numbers below overcount
+> multi-block replies and are **not directly comparable** to runs measured with `v0.32.4+`
+> (the original transcripts for these runs are not retained here to recompute).
+
 ## Test 2 — LARGE task (the win): build a multi-agent ADK SDLC system + `adk eval`
 
 Same task across all arms: build the multi-agent ADK system (requirements → basic design

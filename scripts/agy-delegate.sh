@@ -15,18 +15,19 @@
 #   * Structured JSON unwrapping (`--output-format json` on agy >= 1.1.8) with
 #     plain-text fallback, non-empty stdout guarantee, and structured AGY_USAGE /
 #     AGY_SIGNAL telemetry on stderr.
-#   * Human-friendly Gemini 4 tier names (`flash` = Hydrogen High, `flash-lo` =
+#   * Human-friendly Gemini tier names (`flash` = Hydrogen High, `flash-lo` =
 #     Hydrogen Low, `pro` = Neon High) with 1-hop `Available models:` pruning
-#     and a 6-hour fingerprinted warm fallback cache on plans without Neon/Carbon/Hydrogen.
+#     and a 6-hour fingerprinted warm fallback cache on plans or older agy versions
+#     without Neon/Carbon/Hydrogen/Helium.
 #
 # Usage:
 #   agy-delegate.sh [options] "the task prompt"
 #   echo "long prompt" | agy-delegate.sh [options] -      # read prompt from stdin
 #
 # Options:
-#   -t, --tier <flash|flash-lo|pro>  Model tier (default: flash = Gemini 4 Hydrogen High;
-#                                    flash-lo/lite = Hydrogen Low; pro = Gemini 4 Neon High;
-#                                    power aliases: neon, carbon, argon, flash-38)
+#   -t, --tier <flash|flash-lo|pro>  Model tier (default: flash = Gemini Hydrogen (High);
+#                                    flash-lo/lite = Gemini Hydrogen (Low); pro = Gemini Neon (High);
+#                                    power aliases: neon, carbon, helium, hydrogen, argon, flash-38)
 #   -e, --effort <low|medium|high|xhigh|max>
 #                                    Reasoning effort override (rewrites tier display-name suffix,
 #                                    or passes --effort to agy for base slugs / gateway models)
@@ -307,15 +308,16 @@ effort_display_label() {
   esac
 }
 
-# Rewrite `(Low|Medium|High|XHigh|Max)` at the end of a display name ($1) to effort ($2),
-# respecting per-family effort caps (`max` -> `xhigh` on Hydrogen/Neon; `xhigh|max` -> `high`
-# on Carbon/Argon/Flash; non-low -> `high` on 3.1 Pro). Returns 0 and prints the rewritten
-# name when $1 has a parenthesized effort suffix; returns 1 when $1 is an effortless name/slug
-# (caller should pass `--effort` directly to agy).
+# Rewrite `(Low|Medium|High|XHigh|Extra High|Max)` at the end of a display name ($1) to
+# effort ($2), respecting per-family effort caps (`max` -> `xhigh` on Hydrogen/Neon/Helium;
+# `xhigh|max` -> `high` on Carbon/Argon/Flash; non-low -> `high` on 3.1 Pro). Preserves
+# `(Extra High)` when rewriting an `(Extra High)` input to `xhigh` (including from `max`).
+# Returns 0 and prints the rewritten name when $1 has a parenthesized effort suffix; returns
+# 1 when $1 is an effortless name/slug (caller should pass `--effort` directly to agy).
 rewrite_display_effort() {
   local m="$1" eff="$2" lbl prefix
   case "$m" in
-    *"Hydrogen"*|*"Neon"*)
+    *"Hydrogen"*|*"Neon"*|*"Helium"*)
       [ "$eff" = "max" ] && eff="xhigh" ;;
     *"3.1 Pro ("*)
       case "$eff" in low) eff="low" ;; *) eff="high" ;; esac ;;
@@ -325,6 +327,12 @@ rewrite_display_effort() {
   lbl="$(effort_display_label "$eff")"
   shopt -s nocasematch
   case "$m" in
+    *" (extra high)")
+      shopt -u nocasematch
+      prefix="${m% (*}"
+      [ "$eff" = "xhigh" ] && lbl="Extra High"
+      printf '%s (%s)' "$prefix" "$lbl"
+      return 0 ;;
     *" (low)"|*" (medium)"|*" (high)"|*" (xhigh)"|*" (max)")
       shopt -u nocasematch
       prefix="${m% (*}"
@@ -333,6 +341,27 @@ rewrite_display_effort() {
   esac
   shopt -u nocasematch
   return 1
+}
+
+# Canonicalize a display name to its model family label (stripping legacy "Gemini 4 " /
+# "Gemini " prefix and trailing " (Effort)" suffix) so xhigh fallback expansion groups
+# current and legacy names of the same family together before stepping down to (High).
+model_family_key() {
+  local s="${1% (*}"
+  s="${s#Gemini 4 }"
+  s="${s#Gemini }"
+  printf '%s' "$s"
+}
+
+# Append $1 to BASE_FALLBACKS if non-empty, distinct from PRIMARY_MODEL, and not duplicated.
+add_base_fb() {
+  local item="$1" prev
+  [ -n "$item" ] || return 0
+  [ "$item" = "$PRIMARY_MODEL" ] && return 0
+  for prev in "${BASE_FALLBACKS[@]:-}"; do
+    [ "$prev" = "$item" ] && return 0
+  done
+  BASE_FALLBACKS+=("$item")
 }
 
 # Adapt a fallback model ($1) to a requested effort ($2), leaving effortless names (e.g.
@@ -543,18 +572,22 @@ permission_denied() {   # $1 = "shown" when the caller already echoed $ERR
 usage() { sed -n '/^# Usage:/,/^# Exit codes:/p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 # --- map a tier to an exact agy model name (see `agy models`) ---
-# Primary 3-tier Gemini 4 lineup: flash = Hydrogen (High), flash-lo = Hydrogen (Low),
-# pro = Neon (High); plus power/cost aliases neon, carbon, argon, and flash-38.
+# Primary 3-tier lineup (agy 1.6+ display names without "4"; legacy "Gemini 4 ..." names
+# stay in the Stage B fallback chains for agy < 1.6): flash = Hydrogen (High),
+# flash-lo = Hydrogen (Low), pro = Neon (High); plus aliases neon, carbon, helium,
+# hydrogen, argon, and flash-38.
 model_for_tier() {
   case "$1" in
-    flash)         echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-Gemini 4 Hydrogen (High)}" ;;
-    flash-lo|lite) echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-Gemini 4 Hydrogen (Low)}" ;;
-    pro)           echo "${CLAUDE_PLUGIN_OPTION_TIER_PRO:-Gemini 4 Neon (High)}" ;;
-    neon)          echo "${CLAUDE_PLUGIN_OPTION_TIER_NEON:-Gemini 4 Neon (High)}" ;;
-    carbon)        echo "${CLAUDE_PLUGIN_OPTION_TIER_CARBON:-Gemini 4 Carbon (High)}" ;;
-    argon)         echo "${CLAUDE_PLUGIN_OPTION_TIER_ARGON:-Gemini 4 Argon (High)}" ;;
+    flash)         echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-Gemini Hydrogen (High)}" ;;
+    flash-lo|lite) echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-Gemini Hydrogen (Low)}" ;;
+    pro)           echo "${CLAUDE_PLUGIN_OPTION_TIER_PRO:-Gemini Neon (High)}" ;;
+    neon)          echo "${CLAUDE_PLUGIN_OPTION_TIER_NEON:-Gemini Neon (High)}" ;;
+    carbon)        echo "${CLAUDE_PLUGIN_OPTION_TIER_CARBON:-Gemini Carbon (High)}" ;;
+    helium)        echo "${CLAUDE_PLUGIN_OPTION_TIER_HELIUM:-Gemini Helium (High)}" ;;
+    hydrogen)      echo "${CLAUDE_PLUGIN_OPTION_TIER_HYDROGEN:-Gemini Hydrogen (High)}" ;;
+    argon)         echo "${CLAUDE_PLUGIN_OPTION_TIER_ARGON:-Gemini Argon (High)}" ;;
     flash-38)      echo "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_38:-Gemini 3.8 Flash (High)}" ;;
-    *) die "unknown tier '$1' (use flash | flash-lo | lite | pro | neon | carbon | argon | flash-38)" ;;
+    *) die "unknown tier '$1' (use flash | flash-lo | lite | pro | neon | carbon | helium | hydrogen | argon | flash-38)" ;;
   esac
 }
 
@@ -839,7 +872,7 @@ if [ -z "$MODEL" ]; then
     MODEL="$CLAUDE_PLUGIN_OPTION_DEFAULT_MODEL"
   else
     case "$TIER" in
-      flash|flash-lo|lite|pro|neon|carbon|argon|flash-38) ;;
+      flash|flash-lo|lite|pro|neon|carbon|helium|hydrogen|argon|flash-38) ;;
       *) echo "agy-delegate: invalid default tier '$TIER' (set CLAUDE_PLUGIN_OPTION_DEFAULT_TIER to flash|flash-lo|pro); using flash" >&2; TIER="flash" ;;
     esac
     MODEL="$(model_for_tier "$TIER")"
@@ -849,13 +882,15 @@ fi
 [ "$USAGE_TIER" = "lite" ] && USAGE_TIER="flash-lo"
 
 # Apply --effort: when $MODEL carries a parenthesized display-name effort suffix
-# (e.g. "Gemini 4 Hydrogen (High)"), rewrite the suffix directly (`agy` rejects --effort
+# (e.g. "Gemini Hydrogen (High)"), rewrite the suffix directly (`agy` rejects --effort
 # on non-gateway display names); otherwise pass `--effort` through to `agy` (base slugs,
 # custom models, or gateway models).
 PASS_RAW_EFFORT=0
+REWRITTEN_EFFORT=0
 if [ -n "$EFFORT" ]; then
   if REWRITTEN_MODEL="$(rewrite_display_effort "$MODEL" "$EFFORT")"; then
     MODEL="$REWRITTEN_MODEL"
+    REWRITTEN_EFFORT=1
   else
     PASS_RAW_EFFORT=1
   fi
@@ -1044,27 +1079,35 @@ raw_fb_cands=()
 case "$USAGE_TIER" in
   pro)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_PRO:-}" ]; then
-      raw_fb_cands=("Gemini 4 Carbon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
+      raw_fb_cands=("Gemini 4 Neon (High)" "Gemini Carbon (High)" "Gemini 4 Carbon (High)" "Gemini Argon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini Helium (High)" "Gemini 3.8 Flash (High)")
     fi ;;
   neon)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_NEON:-}" ]; then
-      raw_fb_cands=("Gemini 4 Carbon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
+      raw_fb_cands=("Gemini 4 Neon (High)" "Gemini Carbon (High)" "Gemini 4 Carbon (High)" "Gemini Argon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini Helium (High)" "Gemini 3.8 Flash (High)")
     fi ;;
   carbon)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_CARBON:-}" ]; then
-      raw_fb_cands=("Gemini 4 Neon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)")
+      raw_fb_cands=("Gemini 4 Carbon (High)" "Gemini Neon (High)" "Gemini 4 Neon (High)" "Gemini Argon (High)" "Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini Helium (High)" "Gemini 3.8 Flash (High)")
     fi ;;
   flash)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_FLASH:-}" ]; then
-      raw_fb_cands=("Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash")
+      raw_fb_cands=("Gemini 4 Hydrogen (High)" "Gemini Helium (High)" "Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash")
     fi ;;
   flash-lo)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_LO:-}" ]; then
-      raw_fb_cands=("Gemini 3.8 Flash (Low)" "Gemini 3.5 Flash Lite" "Gemini 3.7 Flash (Low)" "Gemini 3.1 Flash Lite")
+      raw_fb_cands=("Gemini 4 Hydrogen (Low)" "Gemini Helium (Low)" "Gemini 3.8 Flash (Low)" "Gemini 3.5 Flash Lite" "Gemini 3.7 Flash (Low)" "Gemini 3.1 Flash Lite")
+    fi ;;
+  helium)
+    if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_HELIUM:-}" ]; then
+      raw_fb_cands=("Gemini Hydrogen (High)" "Gemini 4 Hydrogen (High)" "Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash")
+    fi ;;
+  hydrogen)
+    if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_HYDROGEN:-}" ]; then
+      raw_fb_cands=("Gemini 4 Hydrogen (High)" "Gemini Helium (High)" "Gemini 3.8 Flash (High)" "Gemini 3.7 Flash (High)" "Gemini 3.6 Flash (High)" "Gemini 3.5 Flash")
     fi ;;
   argon)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_ARGON:-}" ]; then
-      raw_fb_cands=("Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 3.8 Flash (High)")
+      raw_fb_cands=("Gemini 4 Argon (High)" "Gemini 3.1 Pro" "Gemini 3.1 Pro (High)" "Gemini 3.1 Pro (Low)" "Gemini 3.8 Flash (High)")
     fi ;;
   flash-38)
     if [ -z "${CLAUDE_PLUGIN_OPTION_TIER_FLASH_38:-}" ]; then
@@ -1072,19 +1115,61 @@ case "$USAGE_TIER" in
     fi ;;
 esac
 
+# Only unremapped tiers read/write tier-models-v1.tsv; explicit --model and remapped
+# tier_* calls may still swap ONLY the (XHigh)/(Extra High) label synonym when --effort
+# rewrote the suffix (same model & effort across Consumer vs Vertex/GCP agy 1.6 catalogs).
+TIER_CACHE_ELIGIBLE=0
+[ -n "$USAGE_TIER" ] && [ "${#raw_fb_cands[@]}" -gt 0 ] && TIER_CACHE_ELIGIBLE=1
+
+high_stepdowns=()
+pending_fam=""
+if [ "$REWRITTEN_EFFORT" -eq 1 ]; then
+  case "$PRIMARY_MODEL" in
+    *" (XHigh)")
+      add_base_fb "${PRIMARY_MODEL% (XHigh)} (Extra High)"
+      if [ "${#raw_fb_cands[@]}" -gt 0 ]; then
+        pending_fam="$(model_family_key "$PRIMARY_MODEL")"
+        high_stepdowns+=("${PRIMARY_MODEL% (XHigh)} (High)")
+      fi ;;
+    *" (Extra High)")
+      add_base_fb "${PRIMARY_MODEL% (Extra High)} (XHigh)"
+      if [ "${#raw_fb_cands[@]}" -gt 0 ]; then
+        pending_fam="$(model_family_key "$PRIMARY_MODEL")"
+        high_stepdowns+=("${PRIMARY_MODEL% (Extra High)} (High)")
+      fi ;;
+  esac
+fi
+
 for cand in "${raw_fb_cands[@]:-}"; do
   [ -n "$cand" ] || continue
   adapted="$(adapt_fallback_effort "$cand" "$EFFORT")"
-  [ "$adapted" = "$PRIMARY_MODEL" ] && continue
-  dup=0
-  for prev in "${BASE_FALLBACKS[@]:-}"; do
-    [ "$prev" = "$adapted" ] && { dup=1; break; }
-  done
-  [ "$dup" -eq 0 ] && BASE_FALLBACKS+=("$adapted")
+  cur_fam="$(model_family_key "$adapted")"
+  if [ "${#high_stepdowns[@]}" -gt 0 ] && [ "$cur_fam" != "$pending_fam" ]; then
+    for hs in "${high_stepdowns[@]}"; do
+      add_base_fb "$hs"
+    done
+    high_stepdowns=()
+    pending_fam=""
+  fi
+  add_base_fb "$adapted"
+  case "$adapted" in
+    *" (XHigh)")
+      add_base_fb "${adapted% (XHigh)} (Extra High)"
+      pending_fam="$cur_fam"
+      high_stepdowns+=("${adapted% (XHigh)} (High)") ;;
+    *" (Extra High)")
+      add_base_fb "${adapted% (Extra High)} (XHigh)"
+      pending_fam="$cur_fam"
+      high_stepdowns+=("${adapted% (Extra High)} (High)") ;;
+  esac
 done
+for hs in "${high_stepdowns[@]:-}"; do
+  add_base_fb "$hs"
+done
+
 if [ "${#BASE_FALLBACKS[@]}" -gt 0 ]; then
   TIER_FALLBACK_MODELS=("${BASE_FALLBACKS[@]}")
-  if CACHED_FB="$(tier_cache_get "$CACHE_SLOT")" && [ -n "$CACHED_FB" ] && [ "$CACHED_FB" != "$PRIMARY_MODEL" ]; then
+  if [ "$TIER_CACHE_ELIGIBLE" -eq 1 ] && CACHED_FB="$(tier_cache_get "$CACHE_SLOT")" && [ -n "$CACHED_FB" ] && [ "$CACHED_FB" != "$PRIMARY_MODEL" ]; then
     MODEL="$CACHED_FB"
     ARGS[1]="$MODEL"
     USED_CACHED_FALLBACK=1
@@ -1098,7 +1183,7 @@ if [ "${#BASE_FALLBACKS[@]}" -gt 0 ]; then
 fi
 
 PRE_RUN_CACHE_KEY=""
-if [ "${#BASE_FALLBACKS[@]}" -gt 0 ] && tier_cache_enabled; then
+if [ "$TIER_CACHE_ELIGIBLE" -eq 1 ] && tier_cache_enabled; then
   PRE_RUN_CACHE_KEY="$(tier_cache_key)"
 fi
 
@@ -1224,7 +1309,7 @@ $raw_avail_blob"
           TIER_FALLBACK_MODELS=()
         fi
         ARGS[1]="$MODEL"
-        echo "agy-delegate: $USAGE_TIER fell back to $MODEL ($PRIMARY_MODEL not on this plan)" >&2
+        echo "agy-delegate: ${USAGE_TIER:-model} fell back to $MODEL ($PRIMARY_MODEL not on this plan)" >&2
         continue
       elif [ "$pick_rc" -eq 1 ]; then
         # `Available models:` was authoritative and contained NONE of our fallbacks — fail fast.
@@ -1237,7 +1322,7 @@ $raw_avail_blob"
           TIER_FALLBACK_MODELS=()
         fi
         ARGS[1]="$MODEL"
-        echo "agy-delegate: $USAGE_TIER fell back to $MODEL ($PRIMARY_MODEL not on this plan)" >&2
+        echo "agy-delegate: ${USAGE_TIER:-model} fell back to $MODEL ($PRIMARY_MODEL not on this plan)" >&2
         continue
       fi
     fi
@@ -1248,7 +1333,7 @@ done
 # Persist or refresh warm fallback cache once a tier run succeeds, unless `agy`'s
 # background auto-updater replaced the binary mid-run (so an old binary's fallback
 # never poisons the newly installed binary's stat fingerprint).
-if [ "$RC" -eq 0 ] && [ "${#BASE_FALLBACKS[@]}" -gt 0 ] && [ -n "$PRE_RUN_CACHE_KEY" ] && [ "$(tier_cache_key)" = "$PRE_RUN_CACHE_KEY" ]; then
+if [ "$RC" -eq 0 ] && [ "$TIER_CACHE_ELIGIBLE" -eq 1 ] && [ -n "$PRE_RUN_CACHE_KEY" ] && [ "$(tier_cache_key)" = "$PRE_RUN_CACHE_KEY" ]; then
   if [ "$MODEL" != "$PRIMARY_MODEL" ]; then
     tier_cache_put "$CACHE_SLOT" "$MODEL"
   elif [ "$USED_CACHED_FALLBACK" -eq 1 ]; then
